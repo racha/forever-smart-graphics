@@ -4,6 +4,7 @@
 --   W.clamp[name] = n caps a write at n, like a client limit.
 --   W.cascade[name] = fn(value) runs after a write, like a graphics* preset rewriting engine cvars.
 --   W.instance / W.resting / W.mapID / W.zone / W.subzone / W.bind   what the location APIs return (W.bind: GetBindLocation).
+--   W.cityMaps[mapID]     true for a city map (C_Map.IsCityMap); defaults to the capitals.
 --   opts.maxScale / opts.aa   what GetMaxRenderScale and AntiAliasingSupported return (read when the Catalog loads).
 --   W.meta[field]         what C_AddOns.GetAddOnMetadata returns (Version, X-Website).
 --   W.writes              every SetCVar call in order: { cvar, value }.
@@ -76,7 +77,10 @@ return function(dir, opts)
 	function GetRealZoneText() return W.zone end
 	function GetSubZoneText() return W.subzone end
 	function GetBindLocation() return W.bind end
-	C_Map = { GetBestMapForUnit = function() return W.mapID end }
+	-- Stormwind, Ironforge, Undercity, Thunder Bluff, Darnassus, Orgrimmar as zone maps (84..90) and as 1453..1458.
+	W.cityMaps = { [84] = true, [85] = true, [87] = true, [88] = true, [89] = true, [90] = true }
+	for id = 1453, 1458 do W.cityMaps[id] = true end
+	C_Map = { GetBestMapForUnit = function() return W.mapID end, IsCityMap = function(id) return W.cityMaps[id] == true end }
 	-- Optional table { [cvar] = { [level] = value } }; nil makes the Catalog fall back to its straight line.
 	function GetGraphicsCVarValueForQualityLevel(cvar, level)
 		if not W.levels then error("no quality table") end

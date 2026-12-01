@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.0-beta.3 — 2026-12-02
+
+- Fixed: resting at an inn out in the world no longer switches on your City profile. Only the capital cities count as City.
+- The minimap FPS now sits left of the addon count.
+
 ## 1.1.0-beta.2 — 2026-12-01
 
 - New: the Battery Saver goal. It caps your FPS at your target and never raises quality above your profile, so your device stays cooler and the battery lasts longer. It lowers settings only when FPS really falls short, and lighting never goes below Low. `/fsg goal battery`.

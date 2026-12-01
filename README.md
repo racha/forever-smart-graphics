@@ -30,7 +30,7 @@ Prefer full control? Build your own profiles and have them switch by themselves 
 - **Macros**: hold any profile from a button and go back to automatic with the next press.
 - **Find my best settings**: a one-time guided run that saves one profile and then leaves your settings alone.
 - **Beyond Ultra**: every setting in the game's menu at its top, plus hidden engine settings the menu can't reach, set high: grass density and distance, terrain, building and horizon distance, object detail, shadow map size and cascades, reflections, soft shadows, sun shafts and sharpening. Render scale stays at 100%. The heaviest preset.
-- **FPS on the minimap**: a small readout beside the zone name that glows when the addon changes something.
+- **FPS on the minimap**: a small readout left of the addon count that glows when the addon changes something.
 - **Quiet by default**: every notification is off until you turn it on.
 - **Restore my original settings**: puts back the settings you had before the addon, any time.
 

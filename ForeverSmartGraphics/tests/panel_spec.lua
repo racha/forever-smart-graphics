@@ -1084,6 +1084,24 @@ check(readout.anchor == "tracking" and readout.rel == tracking, "magnifier shown
 MinimapCluster.Tracking = W.new("Frame", UIParent)
 W.advance(0.6)
 check(readout.rel == MinimapCluster.Tracking, "a new magnifier frame: anchored to it, not the old one")
+AddonCompartmentFrame = W.new("Button", MinimapCluster.Tracking)
+AddonCompartmentFrame.scale = 0.7
+local count = AddonCompartmentFrame
+local countWas = table.concat({ tostring(count.point), tostring(count.rel), tostring(count.w), tostring(count.h), tostring(count.shown) }, ",")
+W.advance(0.6)
+check(readout.anchor == "addons" and readout.rel == count and readout.point == "RIGHT" and readout.relPoint == "LEFT" and readout.x == -4 and readout.y == 0, "left of the addon count first, a small gap, centred on it")
+check(math.abs(readout:GetScale() - 0.7) < 1e-9 and readout.w == fpsW, "at the addon count's scale, the same width")
+check(table.concat({ tostring(count.point), tostring(count.rel), tostring(count.w), tostring(count.h), tostring(count.shown) }, ",") == countWas and count.scale == 0.7, "the addon count is only read")
+count.shown = false
+W.advance(0.6)
+check(readout.anchor == "tracking" and readout.rel == MinimapCluster.Tracking, "no addon count: left of the magnifier")
+count.shown = true
+W.advance(0.6)
+check(readout.anchor == "addons", "the addon count back: left of it again")
+MinimapCluster.Tracking.shown = false
+W.advance(0.6)
+check(readout.anchor == "zone", "addon count hidden with its parent, no magnifier: under the zone box")
+AddonCompartmentFrame = nil
 MinimapCluster.Tracking = nil
 MinimapCluster.ZoneTextButton.shown = false
 W.advance(0.6)
@@ -2284,7 +2302,7 @@ check(pcall(UI2.LocationsTab.Focus, "map:1"), "focusing a place before the Locat
 UI2.CloseAll()
 
 check(#W.trapped == 0, "no forbidden Blizzard UI touched: " .. table.concat(W.trapped, ", "))
-local ALLOWED_GLOBALS = { ForeverSmartGraphicsCalibrate = true, ForeverSmartGraphics_OnCompartmentClick = true, ForeverSmartGraphics_OnCompartmentEnter = true, ForeverSmartGraphics_OnCompartmentLeave = true, ForeverSmartGraphicsDialog = true, ForeverSmartGraphicsMinimapButton = true, ForeverSmartGraphicsMinimapFps = true, ForeverSmartGraphicsCreate = true, MinimapCluster = true, ForeverSmartGraphicsToast = true }
+local ALLOWED_GLOBALS = { ForeverSmartGraphicsCalibrate = true, ForeverSmartGraphics_OnCompartmentClick = true, ForeverSmartGraphics_OnCompartmentEnter = true, ForeverSmartGraphics_OnCompartmentLeave = true, ForeverSmartGraphicsDialog = true, ForeverSmartGraphicsMinimapButton = true, ForeverSmartGraphicsMinimapFps = true, ForeverSmartGraphicsCreate = true, MinimapCluster = true, AddonCompartmentFrame = true, ForeverSmartGraphicsToast = true }
 for k in pairs(_G) do check(before[k] or ALLOWED_GLOBALS[k], "stray global " .. tostring(k)) end
 
 io.write(checks .. " checks passed\n")

@@ -228,30 +228,59 @@ for _, case in ipairs(cases) do
 	assert(loc.key == case[2] and loc.overrideKey == "instance:" .. case[1][8] and loc.name == case[1][1] and loc.difficultyID == case[1][3], case[2])
 end
 W.instance = { "", "none", 0, "", 0, 0, false, 0 }
-W.resting, W.mapID, W.zone = true, 84, "Stormwind City"
-assert(L.Read().key == "city" and L.Read().overrideKey == "map:84" and L.Read().name == "Stormwind City")
+-- City is a city map, not resting: an inn in Ashenvale is open world, a capital is city, and so is a small map whose
+-- parent is a capital's map; a client without C_Map.IsCityMap falls back to IsResting().
+W.resting, W.mapID, W.zone = true, 1440, "Ashenvale"
+assert(L.Read().key == "outdoor", "an inn outside a capital: open world")
+W.resting = false
+W.mapID, W.zone = 84, "Stormwind City"
+assert(L.Read().key == "city" and L.Read().overrideKey == "map:84" and L.Read().name == "Stormwind City", "a capital: city")
+C_Map.GetMapInfo = function(id) return { mapType = 5, parentMapID = id == 9001 and 84 or 0 } end
+W.mapID = 9001
+assert(L.Read().key == "city" and L.Read().parentKey == "map:84", "a small map inside a capital: city")
+C_Map.GetMapInfo = nil
+local isCityMap = C_Map.IsCityMap
+C_Map.IsCityMap = nil
+W.mapID, W.resting = 1440, true
+assert(L.Read().key == "city", "no IsCityMap: resting is city")
+W.resting = false
+assert(L.Read().key == "outdoor", "no IsCityMap: not resting is open world")
+C_Map.IsCityMap = isCityMap
+W.mapID = 84
 W.zone, W.subzone = "", "Trade District"
 assert(L.Read().name == "Trade District")
 W.zone, W.subzone = "Stormwind City", ""
 
 -- Debounce: a burst of events gives one message, 0.3 s after the last one; no change gives none. Open world to city
--- without a loading screen (an inn) counts only after 3 s; stepping back out within them gives nothing.
+-- without a loading screen (a city gate) counts only after 3 s; stepping back out within them gives nothing.
 W.fire("ZONE_CHANGED_NEW_AREA")
 W.run(0.2)
-W.fire("PLAYER_UPDATE_RESTING")
+W.fire("ZONE_CHANGED")
 W.run(0.2)
 assert(#seen == 1, "still waiting")
 W.run(2)
 assert(#seen == 1, "city: waits 3 s")
-W.resting = false
-W.fire("PLAYER_UPDATE_RESTING")
+W.mapID, W.zone = 1412, "Mulgore"
+W.fire("ZONE_CHANGED_NEW_AREA")
 W.run(4)
 assert(seen[#seen].loc.key == "outdoor" and L.Current().key == "outdoor", "a step in and out: never city")
 seen = { seen[1] }
-W.resting = true
-W.fire("PLAYER_UPDATE_RESTING")
+W.mapID, W.zone = 84, "Stormwind City"
+W.fire("ZONE_CHANGED_NEW_AREA")
 W.run(3.5)
 assert(#seen == 2 and seen[2].loc.key == "city" and seen[2].prev.key == "outdoor" and not seen[2].loading)
+-- Out through the gate: city to open world also waits 3 s.
+W.mapID, W.zone = 1429, "Elwynn Forest"
+W.fire("ZONE_CHANGED_NEW_AREA")
+W.run(2)
+assert(#seen == 2 and L.Current().key == "city", "out of the gate: still city before 3 s")
+W.run(1.5)
+assert(#seen == 3 and seen[3].loc.key == "outdoor" and seen[3].prev.key == "city" and not seen[3].loading, "out of the gate: open world after 3 s")
+W.mapID, W.zone = 84, "Stormwind City"
+W.fire("ZONE_CHANGED_NEW_AREA")
+W.run(3.5)
+seen = { seen[1], seen[4] }
+assert(seen[2].loc.key == "city")
 W.fire("ZONE_CHANGED")
 W.run(0.5)
 assert(#seen == 2, "same place: nothing")
@@ -744,8 +773,8 @@ assert(ns.Apply.Write("graphicsSSAO", 1, "test", { user = true }) and W.cvars.gr
 local profile = ns.Profiles.Create("Town", { graphicsShadowQuality = 1 })
 assert(W.cvars.graphicsShadowQuality == "3", "the new profile is not used here yet")
 ns.Profiles.Assign("city", profile)
-W.resting = true
-W.fire("PLAYER_UPDATE_RESTING")
+W.mapID = 84
+W.fire("ZONE_CHANGED_NEW_AREA")
 W.run(3.5)
 assert(ns.Location.Current().key == "city" and W.cvars.graphicsShadowQuality == "3", "a location change in combat waits")
 W.clearWrites()
@@ -1150,11 +1179,11 @@ W.run(4)
 local town = W.ns.Profiles.Create("Town", { graphicsShadowQuality = 1 })
 W.ns.Profiles.Assign("city", town)
 W.setCombat(true)
-W.resting = true
-W.fire("PLAYER_UPDATE_RESTING")
+W.mapID = 84
+W.fire("ZONE_CHANGED_NEW_AREA")
 W.run(4)
-W.resting = false
-W.fire("PLAYER_UPDATE_RESTING")
+W.mapID = 1412
+W.fire("ZONE_CHANGED_NEW_AREA")
 W.run(4)
 W.clearWrites()
 W.setCombat(false)
@@ -1181,8 +1210,8 @@ ns.Apply.ApplyPending()
 local cities = ns.Profiles.Create("Cities", { graphicsShadowQuality = 1 })
 ns.Profiles.Assign("city", cities)
 W.setCombat(true)
-W.resting = true
-W.fire("PLAYER_UPDATE_RESTING")
+W.mapID = 84
+W.fire("ZONE_CHANGED_NEW_AREA")
 W.run(4)
 ns.Apply.Write("sunShafts", 2)
 ns.Apply.SetSwitching(false)
@@ -1295,7 +1324,8 @@ local city2 = W.ns.Profiles.Create("Capital", { graphicsSSAO = 1 })
 W.ns.Profiles.SetOverride("map:84", "Stormwind City", city2)
 W.mapID = 85
 W.fire("ZONE_CHANGED")
-W.run(0.5)
+-- Walking from open world into a city map: counts after the 3 s settle.
+W.run(3.5)
 assert(W.ns.Location.Current().parentKey == "map:84" and select(2, W.ns.Location.ProfileFor()) == "place" and W.cvars.graphicsSSAO == "1", "parent override")
 local own = W.ns.Profiles.Create("Own", { graphicsSSAO = 0 })
 W.ns.Profiles.SetOverride("map:85", "Old Town", own)
@@ -1680,6 +1710,7 @@ W = hearthWorld()
 local frame = travel(W, 10)
 local inFrame = #W.writes
 assert(#W.fired == 1 and W.fired[1].key == "map:1456" and W.fired[1].loading and W.fired[1].at == frame, "hearth guess fires at PEW")
+assert(W.ns.Location.Current().key == "city", "a guess on a city map is city")
 assert(W.cvars.graphicsTextureResolution == "1" and W.cvars.graphicsSSAO == "1" and W.ns.Apply.Pending() == nil and inFrame > 0, "everything in the PEW frame")
 W.run(1.3)
 W.fire("LOADING_SCREEN_DISABLED")
@@ -1725,5 +1756,18 @@ W = hearthWorld()
 W.bind = "Dalaran"
 travel(W, 10)
 assert(#W.fired == 0 and W.ns.Location.Waiting(), "unknown bind location")
+-- A bind location with its own place on a map that is not a city (an inn in the open world) guesses open world; a
+-- client without C_Map.IsCityMap guesses city, as before.
+W = hearthWorld()
+W.ns.Profiles.SetOverride("map:1440", "Astranaar", W.ns.Profiles.Create("Inn", { graphicsSSAO = 2 }))
+W.bind = "Astranaar"
+travel(W, 10)
+assert(#W.fired == 1 and W.fired[1].key == "map:1440" and W.ns.Location.Current().key == "outdoor", "an inn's place: open world")
+W = hearthWorld()
+W.ns.Profiles.SetOverride("map:1440", "Astranaar", W.ns.Profiles.Create("Inn", { graphicsSSAO = 2 }))
+W.bind = "Astranaar"
+C_Map.IsCityMap = nil
+travel(W, 10)
+assert(#W.fired == 1 and W.ns.Location.Current().key == "city", "no IsCityMap: city")
 
 io.write("engine_spec: all passed\n")

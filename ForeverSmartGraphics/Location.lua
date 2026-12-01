@@ -9,8 +9,9 @@
 -- (3 s after PLAYER_ENTERING_WORLD if that never comes). A place that arrives after the screen lifted is an in-world
 -- change, so its heavy settings take the countdown. After a hearth the zone often arrives seconds after the screen:
 -- the bind location's name, matched to a place or a zone Smart mode remembers, stands in for it at once.
--- Inns count as city: IsResting() is the only city test the game gives, so a step between
--- city and open world without a loading screen counts only once it held for 3 s.
+-- City means a city map: C_Map.IsCityMap on the map or one level up (a small map inside a capital), so an inn in the
+-- open world stays open world. IsResting() stands in only on a client without IsCityMap. A step between city and open
+-- world without a loading screen (a city gate) counts only once it held for 3 s.
 -- scenario/neighborhood/interior don't exist on Forever; they fall back to dungeon/city in case the client reports one.
 local _, ns = ...
 local Location = {}
@@ -40,6 +41,22 @@ local function text(fn)
 	return type(value) == "string" and value ~= "" and value or nil
 end
 
+-- The map's info and its parent map id (nil at the top).
+local function mapInfo(mapID)
+	local info = mapID and call(C_Map and C_Map.GetMapInfo, mapID)
+	if type(info) ~= "table" then return nil end
+	local parent = tonumber(ns.plain(info.parentMapID))
+	return info, parent and parent > 0 and parent or nil
+end
+
+-- True when mapID or its parent is a city map; nil when the client has no C_Map.IsCityMap.
+local function cityMap(mapID, parent)
+	local isCity = C_Map and C_Map.IsCityMap
+	if type(isCity) ~= "function" then return nil end
+	local function test(id) return id and ns.plain(call(isCity, id)) == true end
+	return not not (test(mapID) or test(parent))
+end
+
 function Location.Read()
 	local name, instanceType, difficultyID, _, _, _, _, instanceID = call(GetInstanceInfo)
 	name, instanceType = ns.plain(name), ns.plain(instanceType)
@@ -47,16 +64,20 @@ function Location.Read()
 	local mapID = tonumber(ns.plain(call(C_Map and C_Map.GetBestMapForUnit, "player")))
 	local inside = type(instanceType) == "string" and instanceType ~= "none" and instanceType ~= ""
 
+	local info, parent
+	if not inside then info, parent = mapInfo(mapID) end
 	local key = inside and BY_TYPE[instanceType]
-	if not key then key = ns.plain(call(IsResting)) and "city" or "outdoor" end
+	if not key then
+		local city = cityMap(mapID, parent)
+		if city == nil then city = not not ns.plain(call(IsResting)) end
+		key = city and "city" or "outdoor"
+	end
 
 	local overrideKey
 	if inside and instanceID then overrideKey = "instance:" .. instanceID else overrideKey = "map:" .. (mapID or 0) end
 	local place = inside and type(name) == "string" and name ~= "" and name or text(GetRealZoneText) or text(GetSubZoneText) or Location.LABELS[key]
 	-- One level up, so a place added on a zone also covers the smaller maps inside it.
-	local info = not inside and mapID and call(C_Map and C_Map.GetMapInfo, mapID)
-	local parent = type(info) == "table" and tonumber(ns.plain(info.parentMapID))
-	local parentKey = parent and parent > 0 and "map:" .. parent or nil
+	local parentKey = parent and "map:" .. parent or nil
 	local zoneType = tonumber(ns.plain(Enum and Enum.UIMapType and Enum.UIMapType.Zone)) or ZONE_TYPE
 	local mapType = type(info) == "table" and tonumber(ns.plain(info.mapType))
 	local isPlace = inside or not not (mapID and text(GetRealZoneText) and not (mapType and mapType < zoneType))
@@ -99,13 +120,18 @@ function Location.ScreenUp() return not not screenUntil and GetTime() < screenUn
 local function same(a, b) return a:lower():match("^%s*(.-)%s*$") == b:lower():match("^%s*(.-)%s*$") end
 
 -- The place the hearth leads to: the bind location's name matched to a place with its own profile or a zone Smart
--- mode remembers. An inn counts as city, as everywhere else.
+-- mode remembers. A place's kind comes from the same city-map test as a read (city when the client has no such test).
 local function hearthGuess()
 	local bind = text(GetBindLocation)
 	if not bind then return nil end
 	local db = ns.db
 	for key, entry in pairs(db.overrides) do
-		if key:find("^map:") and same(entry.name, bind) then return { isPlace = true, guess = true, key = "city", overrideKey = key, name = entry.name, instanceType = "none" } end
+		if key:find("^map:") and same(entry.name, bind) then
+			local mapID = tonumber(key:match("^map:(%d+)$"))
+			local _, parent = mapInfo(mapID)
+			local kind = cityMap(mapID, parent) == false and "outdoor" or "city"
+			return { isPlace = true, guess = true, key = kind, overrideKey = key, name = entry.name, instanceType = "none" }
+		end
 	end
 	for key, area in pairs(type(db.smart.areas) == "table" and db.smart.areas or {}) do
 		if key:find("^map:%d+$") and type(area.name) == "string" and same(area.name, bind) then

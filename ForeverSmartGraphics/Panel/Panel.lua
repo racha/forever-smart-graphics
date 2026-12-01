@@ -638,11 +638,12 @@ ns.On("FSG_READY", UI.UpdateMinimapButton)
 -- its own size (152 x 23), with GameFontHighlightSmall 8 in (Camelot/MinimapZoneTextButton.xml:9-22). Ours is the
 -- zone box's atlas cut in three (the ends kept, the middle stretched), 23 tall, in the same font, one fixed width
 -- (the widest reading, "999 fps", plus the padding) with the number centred, so it never jumps as the number changes.
--- It sits left of the tracking magnifier (MinimapCluster.Tracking, 17 x 17 left of the zone box, its 23 wide button
--- centred on it: Mainline/Minimap.xml:25-44, Camelot/MinimapTrackingButton.xml:11), vertically centred on it and
--- clear of the button's 3 px overhang, at its scale; without the magnifier, under the zone box with left edges
--- aligned and the addon count's 1 overlap (Camelot/AddonCompartment.xml:9-11, 31); without either, under the
--- minimap. No other background: if the atlas is missing it shows no frame.
+-- It sits left of the addon count (AddonCompartmentFrame, 23 x 22 under the calendar, its atlas at that size:
+-- Camelot/AddonCompartment.xml:3-11, 31), vertically centred on it, at its scale. Without the count (no addons
+-- registered, or hidden), left of the tracking magnifier (MinimapCluster.Tracking, 17 x 17 left of the zone box, its
+-- 23 wide button centred on it: Mainline/Minimap.xml:25-44, Camelot/MinimapTrackingButton.xml:11), clear of the
+-- button's 3 px overhang; without that, under the zone box with left edges aligned and the count's 1 overlap; without
+-- any, under the minimap. No other background: if the atlas is missing it shows no frame.
 -- White normally; yellow within 15% under the goal (Smart's goal, else the target), red below. A plain button on
 -- UIParent: only its own anchors and scale are set (nothing of Blizzard's is written), mouse only, up in combat. A
 -- ticker every 0.5 s runs only while the option is on; it hides with the minimap.
@@ -700,8 +701,10 @@ local function fpsTip(self)
 	UI.Tooltip(self, { title = L.TITLE, lines = lines, side = "left" })
 end
 
--- The magnifier (MinimapCluster.Tracking) and the zone bar (MinimapCluster.ZoneTextButton) are read only, never written.
+-- The addon count, the magnifier and the zone bar are read only, never written.
 local function fpsAnchor()
+	local count = AddonCompartmentFrame
+	if count and count:IsVisible() then return "addons", "RIGHT", count, "LEFT", -FPS_GAP, 0, count end
 	local tracking, zone = MinimapCluster and MinimapCluster.Tracking, MinimapCluster and MinimapCluster.ZoneTextButton
 	if tracking and tracking:IsVisible() then return "tracking", "RIGHT", tracking, "LEFT", -FPS_GAP, 0, tracking end
 	if zone and zone:IsVisible() then return "zone", "TOPLEFT", zone, "BOTTOMLEFT", 0, FPS_OVERLAP, zone end
