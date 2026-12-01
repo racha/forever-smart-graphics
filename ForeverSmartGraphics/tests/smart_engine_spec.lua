@@ -53,8 +53,8 @@ do
 	waits("E1", "cap: capAtTarget survives a reload", ns.db.smart.capAtTarget == true and ns.Smart.Cap() and not W.said("repaired"), ns.db.smart.capAtTarget)
 end
 
--- A saved table with goal Eco (global and per location) loads as Performance with the cap on (Core's migration), and
--- the player's own cap comes back when the box is unticked.
+-- A 1.0.0 table with goal Eco (global and per location) loads as Battery Saver (Core's migration): the cap applies with
+-- the box off, and the player's own cap comes back on another goal. A beta.1 table (Performance + the box) is untouched.
 do
 	local W, ns = new({ cvars = { useMaxFPS = "1", maxFPS = "73" } })
 	ns.Smart.SetTarget(60)
@@ -64,10 +64,15 @@ do
 	W.lines = {}
 	W, ns = reload(W)
 	local smart = ns.db.smart
-	waits("E2", "eco: loads as Performance with the cap on", smart.goal == "fps" and smart.goals and smart.goals.raid == "fps" and smart.capAtTarget == true and not W.said("repaired"), tostring(smart.goal) .. " " .. tostring(smart.capAtTarget))
-	waits("E2", "eco: the cap applies after the load", smart.capAtTarget ~= true or (num(W, "maxFPS") == 60 and smart.ecoCap and smart.ecoCap.maxFPS == 73), num(W, "maxFPS"))
-	ns.Smart.SetCap(false)
-	waits("E2", "eco: the player's own cap back when unticked", num(W, "maxFPS") == 73 and num(W, "useMaxFPS") == 1 and smart.ecoCap == nil, num(W, "maxFPS"))
+	waits("E2", "eco: loads as Battery Saver", smart.goal == "battery" and smart.goals and smart.goals.raid == "battery" and not smart.capAtTarget and not W.said("repaired"), tostring(smart.goal) .. " " .. tostring(smart.capAtTarget))
+	waits("E2", "eco: the cap applies after the load", num(W, "maxFPS") == 60 and smart.ecoCap and smart.ecoCap.maxFPS == 73 and ns.Smart.State().capped, num(W, "maxFPS"))
+	ns.Smart.SetGoal("balanced")
+	waits("E2", "eco: the player's own cap back on another goal", num(W, "maxFPS") == 73 and num(W, "useMaxFPS") == 1 and smart.ecoCap == nil, num(W, "maxFPS"))
+	ns.Smart.SetGoal("fps")
+	ns.Smart.SetCap(true)
+	W, ns = reload(W)
+	smart = ns.db.smart
+	check("beta.1: Performance with the box is untouched", smart.goal == "fps" and smart.capAtTarget == true and num(W, "maxFPS") == 60 and not W.said("repaired"), tostring(smart.goal))
 end
 
 -- A confirmed ceiling through a real reload (Core's repair must keep confirmed).

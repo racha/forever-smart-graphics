@@ -227,13 +227,14 @@ local function stubNS(withSmart)
 				{ key = "fps", name = "Performance", desc = "Holds your target first; trims effects early." },
 				{ key = "balanced", name = "Balanced", desc = "The best picture that holds the target." },
 				{ key = "fidelity", name = "Fidelity", desc = "The target is a minimum; spends headroom on looks." },
+				{ key = "battery", name = "Battery Saver", desc = "Saves battery: caps your FPS at the target and never raises quality above your profile." },
 			},
 			PACES = {
 				{ key = "aggressive", name = "Aggressive", desc = "Changes on the go, reacts in a second or two." },
 				{ key = "balanced", name = "Balanced", desc = "Changes on the go with calm rules." },
 				{ key = "smooth", name = "Smooth", desc = "Changes only when you enter a new area." },
 			},
-			Goal = function(locKey) return db.smart.goals[locKey] or db.smart.goal end,
+			Goal = function(locKey) return db.smart.goals[locKey or "city"] or db.smart.goal end,
 			Pace = function() return db.smart.pace end,
 			SetGoal = function(key) call("SetGoal", key) db.smart.goal = key end,
 			SetPace = function(key) call("SetPace", key) db.smart.pace = key end,
@@ -403,7 +404,7 @@ check(labelled(L.GOAL) and labelled(L.PACE), "Goal and the pace box come on with
 check(page.goal.desc:GetText() == "The best picture that holds the target.", "the goal with its line")
 check(labelled(L.GOAL).tip.lines[2] == "Performance: Holds your target first; trims effects early.", "the tooltip lists every goal")
 labelled(L.GOAL).region:Click()
-check(not (listRows()[4] and listRows()[4]:IsShown()) and listRows()[1].name:GetText() == "Performance" and listRows()[2].name:GetText() == "Balanced" and listRows()[3].name:GetText() == "Fidelity", "Goal: Performance, Balanced, Fidelity")
+check(not (listRows()[5] and listRows()[5]:IsShown()) and listRows()[1].name:GetText() == "Performance" and listRows()[2].name:GetText() == "Balanced" and listRows()[3].name:GetText() == "Fidelity" and listRows()[4].name:GetText() == "Battery Saver", "Goal: Performance, Balanced, Fidelity, Battery Saver")
 listRows()[1]:Click()
 check(last(ns, "SetGoal")[2] == "fps", "Goal picks")
 local paceNode = labelled(L.PACE)
@@ -628,7 +629,7 @@ local style = nodeWhere(function(n) return n.styleKey == "city" end)
 check(style and not labelled("City").region.second.off, "the goal column comes on with Smart")
 check(main.list and labelled("City").region:GetParent().styleCaption:GetText() == L.COLUMN_STYLE, "column caption Smart goal")
 style.region:Click()
-check(listRows()[1].name:GetText() == "Same as Smart mode" and listRows()[4].name:GetText() == "Fidelity" and listRows()[5]:IsShown() == false, "Default, then the three goals")
+check(listRows()[1].name:GetText() == "Same as Smart mode" and listRows()[4].name:GetText() == "Fidelity" and listRows()[5].name:GetText() == "Battery Saver" and not (listRows()[6] and listRows()[6]:IsShown()), "Locations: Default, then the four goals, Battery Saver last")
 listRows()[4]:Click()
 check(last(ns, "SetLocationGoal")[2] == "city" and last(ns, "SetLocationGoal")[3] == "fidelity", "a goal per location type")
 nodeWhere(function(n) return n.styleKey == "city" end).region:Click()
@@ -1042,6 +1043,15 @@ local readout = ForeverSmartGraphicsMinimapFps
 check(ns.db.options.minimapFps == true and readout:IsShown() and readout.text:GetText() == "60 fps", "checkbox shows the readout: " .. tostring(readout and readout.text:GetText()))
 check(readout.rel == Minimap and readout.parent == UIParent and readout.anchor == "minimap", "no zone bar: under the minimap, parented to UIParent")
 check(readout.h == 23 and readout.text.font == "GameFontHighlightSmall", "the zone box's height and the zone text's font")
+local fpsW = readout.w
+check(fpsW == math.ceil(#"999 fps" * 5.5) + 16 and readout.text.point == "CENTER" and readout.text.x == 0, "one width: the widest reading, 999 fps, plus the padding, the number centred: " .. tostring(fpsW))
+for _, fps in ipairs({ 9, 60, 144 }) do
+	W.fps = fps
+	W.advance(0.6)
+	check(readout.w == fpsW and readout.text:GetText() == fps .. " fps", "the box keeps its width at " .. fps .. " fps")
+end
+W.fps = 60
+W.advance(0.6)
 local slices = readout.slices
 check(slices and #slices == 3 and slices[1].texture == "Interface/HUD/MinimapHeader" and slices[2].texture == slices[1].texture, "the zone box's own atlas file, in three slices")
 check(math.abs(slices[1].coords[2] - (0.25 + 0.15 * 10 / 152)) < 1e-9 and slices[1].w == 10 and slices[3].w == 10 and slices[3].coords[2] == 0.4, "fixed 10 wide ends cut from the atlas, the middle stretched")
@@ -1057,6 +1067,24 @@ check(readout.anchor == "zone" and readout.rel == MinimapCluster.ZoneTextButton 
 MinimapCluster.ZoneTextButton.scale = 0.8
 W.advance(0.6)
 check(math.abs(readout:GetScale() - 0.8) < 1e-9, "at the minimap cluster's scale")
+MinimapCluster.Tracking = W.new("Frame", UIParent)
+MinimapCluster.Tracking.scale = 0.9
+local tracking = MinimapCluster.Tracking
+local trackingWas = table.concat({ tostring(tracking.point), tostring(tracking.rel), tostring(tracking.w), tostring(tracking.h), tostring(tracking.shown) }, ",")
+W.advance(0.6)
+check(readout.anchor == "tracking" and readout.rel == tracking and readout.point == "RIGHT" and readout.relPoint == "LEFT" and readout.x == -4 and readout.y == 0, "left of the magnifier, a small gap, centred on it")
+check(math.abs(readout:GetScale() - 0.9) < 1e-9, "at the magnifier's scale")
+check(table.concat({ tostring(tracking.point), tostring(tracking.rel), tostring(tracking.w), tostring(tracking.h), tostring(tracking.shown) }, ",") == trackingWas and tracking.scale == 0.9, "the magnifier is only read")
+tracking.shown = false
+W.advance(0.6)
+check(readout.anchor == "zone" and readout.rel == MinimapCluster.ZoneTextButton and readout.point == "TOPLEFT", "magnifier hidden: back under the zone box")
+tracking.shown = true
+W.advance(0.6)
+check(readout.anchor == "tracking" and readout.rel == tracking, "magnifier shown again: left of it again")
+MinimapCluster.Tracking = W.new("Frame", UIParent)
+W.advance(0.6)
+check(readout.rel == MinimapCluster.Tracking, "a new magnifier frame: anchored to it, not the old one")
+MinimapCluster.Tracking = nil
 MinimapCluster.ZoneTextButton.shown = false
 W.advance(0.6)
 check(readout.anchor == "minimap", "zone box hidden: under the minimap")
@@ -1080,7 +1108,7 @@ check(readout:IsShown(), "back with the minimap")
 readout:Fire("OnEnter")
 check(UI.TooltipOwner() == readout, "tooltip on hover")
 readout:Fire("OnLeave")
--- The quiet signal for changes: one gold pulse and a mark beside the number, then gone; the tooltip lists them.
+-- The quiet signal for changes: one gold pulse, no mark, the box keeps its width; the tooltip lists them.
 local function tipLines()
 	local lines = {}
 	for _, f in ipairs(W.frames) do if f.lines and f.actions and f.title and f:IsShown() then for _, fs in ipairs(f.lines) do if fs:IsShown() then lines[#lines + 1] = fs:GetText() end end end end
@@ -1088,17 +1116,21 @@ local function tipLines()
 end
 local glowAnim = readout.pulse
 check(readout.glow.texture:find("glow$") and readout.glow.vertexColor[2] == 0.82 and readout.glow:GetAlpha() == 0, "a gold glow behind the box, at rest unseen")
+local function noMark()
+	if rawget(readout, "mark") then return false end
+	for _, child in pairs(readout) do if type(child) == "table" and child ~= readout.text and child ~= readout.glow and child.IsShown and child.parent == readout and child.font == nil and child.atlas and child.atlas ~= "" and not child.atlas:find("header") then return false end end
+	return readout.text.x == 0 and readout.w == fpsW
+end
 ns.Fire("FSG_CHANGES", { source = "smart", reason = "smart", changes = { { cvar = "RenderScale", from = 0.8, to = 0.85 } } })
-check(glowAnim.plays == 1 and readout.mark:IsShown() and readout.mark.atlas == "minimal-scrollbar-arrow-top", "a raise: one pulse and an up arrow")
-check(readout.text.x == -5 and readout.point == readout.point, "the number makes room for the mark; the box does not move")
+check(glowAnim.plays == 1 and noMark(), "a raise: one pulse, no mark, the same width")
 W.advance(3)
-check(readout.mark:IsShown() and readout.mark:GetAlpha() == 1, "the arrow stays a few seconds")
+check(noMark(), "during the change: the same width, the number centred")
 W.advance(3.1)
-check(not readout.mark:IsShown() and readout.text.x == 0, "then it is gone after 6 s")
+check(noMark() and readout.point == "TOP", "after: the same width, the box not moved")
 ns.Fire("FSG_CHANGES", { source = "smart", reason = "smart", changes = { { cvar = "graphicsShadowQuality", from = 3, to = 2 } } })
-check(glowAnim.plays == 2 and readout.mark.atlas == "minimal-scrollbar-arrow-bottom", "a lower: down")
+check(glowAnim.plays == 2 and noMark(), "a lower: one pulse, no mark")
 ns.Fire("FSG_CHANGES", { source = "profile", reason = "City", changes = { { cvar = "RenderScale", from = 1, to = 0.8 } } })
-check(readout.mark.color and readout.mark.w == 3, "a profile switch: a dot")
+check(glowAnim.plays == 3 and noMark(), "a profile switch: one pulse, no mark")
 readout:Fire("OnEnter")
 local tl = table.concat(tipLines(), "\n")
 check(tl:find(L.FPS_TIP_CHANGES, 1, true) and tl:find("just now · profile: Render scale 100% to 80%", 1, true) and tl:find("smart mode: Shadow quality High to Good", 1, true), "the tooltip lists the last changes, newest first: " .. tl)
@@ -1106,12 +1138,13 @@ readout:Fire("OnLeave")
 W.advance(7)
 ns.smartState = { status = "raising (testing)", fps = 60, goal = 60 }
 W.advance(0.5)
-check(readout.mark:IsShown() and readout.mark.color and glowAnim.plays == 3, "testing a raise: a steady dot, no pulse")
+check(glowAnim.plays == 3 and noMark(), "testing a raise: no dot, no pulse")
 ns.smartState = nil
 W.advance(0.5)
 ns.db.options.fpsPulse = false
 ns.Fire("FSG_CHANGES", { source = "smart", reason = "smart", changes = { { cvar = "RenderScale", from = 0.8, to = 0.85 } } })
-check(glowAnim.plays == 3 and not readout.mark:IsShown(), "the option off: no pulse, no mark")
+check(glowAnim.plays == 3, "the option off: no pulse")
+check(L.FPS_PULSE_TIP == "The minimap FPS glows once when a setting changes. Needs Show FPS on minimap.", "the pulse tip speaks of the glow only")
 ns.db.options.fpsPulse = nil
 UI.CloseAll()
 readout:Click()
@@ -2045,12 +2078,43 @@ do
 	db.options.switching = true
 	main:Refresh()
 	check(not page.cap.disabled and page.cap.control:IsEnabled() and labelled(L.CAP_TARGET), "cap: back with Target FPS")
+
+	-- Battery Saver always caps: the box ticked and greyed, out of reach, the saved value untouched.
+	db.smart.capAtTarget = nil
+	for _, where in ipairs({ "overview", "smart" }) do
+		UI.OpenPanel(where)
+		local row = where == "smart" and (function() for _, c in ipairs(main.scroll.children) do if c.lagFold then return c.cap end end end)() or page.cap
+		db.smart.goal = "battery"
+		main:Refresh()
+		local calls = #ns.calls
+		check(row.control.check:IsShown() and row.disabled and not row.control:IsEnabled() and labelled(L.CAP_TARGET) == nil, where .. ": Battery Saver, the cap ticked and greyed")
+		check(row.hint:IsShown() and row.hint:GetText() == L.CAP_BATTERY, where .. ": Battery Saver, the line beside the box")
+		row.control:Click()
+		row:Click()
+		W.press(main, "PAD1")
+		W.key(main, "ENTER")
+		local changed = false
+		for i = calls + 1, #ns.calls do if ns.calls[i][1] == "SetCap" then changed = true end end
+		check(not changed and db.smart.capAtTarget == nil, where .. ": mouse, pad and keyboard cannot change it; the saved value untouched")
+		check(#W.truncated() == 0, where .. ": the Battery Saver line fits: " .. table.concat(W.truncated(), "; "))
+		db.smart.goal = "balanced"
+		main:Refresh()
+		check(not row.control.check:IsShown() and not row.disabled and row.control:IsEnabled() and labelled(L.CAP_TARGET) and (row.hint:GetText() or "") == "", where .. ": another goal, the saved value again, live")
+		row.control:Click()
+		check(last(ns, "SetCap")[2] == true and db.smart.capAtTarget == true, where .. ": live again: a click ticks it")
+		db.smart.capAtTarget = nil
+		main:Refresh()
+	end
+	db.smart.goals.city = "battery"
+	UI.OpenPanel("overview")
+	check(page.cap.control.check:IsShown() and page.cap.disabled, "a kind of place on Battery Saver: the cap locked while it is the goal in use")
+	db.smart.goals.city = nil
 	UI.CloseAll()
 
 	for k, v in pairs(L) do check(not ("_" .. k .. "_"):find("_ECO_") and not (type(v) == "string" and v:find("%f[%a]Eco%f[%A]")), "no Eco in L: " .. k) end
 	local names = {}
 	for _, entry in ipairs(UI.SmartEntries("goal")) do names[#names + 1] = entry.name end
-	check(table.concat(names, ", ") == "Performance, Balanced, Fidelity", "the goal dropdowns (Smart page, Overview, Locations) list three: " .. table.concat(names, ", "))
+	check(table.concat(names, ", ") == "Performance, Balanced, Fidelity, Battery Saver", "the goal dropdowns (Smart page, Overview, Locations) list four, Battery Saver last: " .. table.concat(names, ", "))
 	for _, goal in ipairs(UI.SmartList("goal")) do check(goal.name ~= "Eco" and goal.name ~= "FPS", "no Eco or FPS goal name: " .. goal.name) end
 
 	-- A Smart without the cap switch: no row on either page.

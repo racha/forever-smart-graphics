@@ -110,11 +110,14 @@ local function smartReason(locKey)
 	return "smart mode" .. (name and " (" .. name .. ")" or "")
 end
 
--- The Cap FPS at my target box: Smart's own answer when it has one, else the saved option.
+-- Whether FPS is capped at the target: Smart's State().capped (the box or Battery Saver), else the box as Smart
+-- reads it, else the saved option.
 local function capped()
 	local Smart = ns.Smart
-	local ok, on = pcall(function() return Smart and Smart.Cap and Smart.Cap() end)
-	if ok and on ~= nil then return on == true end
+	local ok, state = pcall(function() return Smart and Smart.State and Smart.State() end)
+	if ok and type(state) == "table" and type(state.capped) == "boolean" then return state.capped end
+	local okCap, on = pcall(function() return Smart and Smart.Cap and Smart.Cap() end)
+	if okCap and on ~= nil then return on == true end
 	return ns.db.smart.capAtTarget == true
 end
 

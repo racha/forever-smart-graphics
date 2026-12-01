@@ -1896,15 +1896,20 @@ do
 	S = reload()
 	check("cap: nothing more on the next login", capWrites(n) == 0, capWrites(n))
 	ns.db.smart.capAtTarget = nil
+	local said = #ns.logs
 	ns.commands.goal({ "eco" })
-	check("slash: goal eco is Performance with the cap on", ns.db.smart.goal == "fps" and S.Cap() and ns.logs[#ns.logs - 1] == "Eco is now Performance with Cap FPS at my target on." and ns.logs[#ns.logs] == "Smart goal: Performance")
+	check("slash: goal eco is Battery Saver, no extra line", ns.db.smart.goal == "battery" and not S.Cap() and #ns.logs == said + 1 and ns.logs[#ns.logs] == "Smart goal: Battery Saver", ns.logs[#ns.logs])
+	ns.commands.goal({ "batterysaver" })
+	check("slash: goal batterysaver", ns.db.smart.goal == "battery" and #ns.logs == said + 2)
+	ns.commands.goal({ "battery" })
+	check("slash: goal battery", ns.db.smart.goal == "battery" and ns.logs[#ns.logs] == "Smart goal: Battery Saver")
 	S.SetGoal("balanced")
 	ns.commands.goal({ "performance" })
 	check("slash: goal performance", ns.db.smart.goal == "fps" and ns.logs[#ns.logs] == "Smart goal: Performance")
 	ns.commands.goal({ "raid", "eco" })
-	check("slash: goal per location eco", S.Goal("raid") == "fps" and S.Cap())
+	check("slash: goal per location eco", S.Goal("raid") == "battery" and not S.Cap())
 	ns.commands.goal({ "nope" })
-	check("slash: goal usage", ns.logs[#ns.logs]:find("/fsg goal <performance|balanced|fidelity>", 1, true) ~= nil, ns.logs[#ns.logs])
+	check("slash: goal usage", ns.logs[#ns.logs]:find("/fsg goal <performance|balanced|fidelity|battery>", 1, true) ~= nil, ns.logs[#ns.logs])
 	ns.commands.cap({ "off" })
 	check("slash: cap off", not S.Cap() and ns.logs[#ns.logs] == "Cap FPS at my target: off" and store.maxFPS == 73)
 	ns.commands.cap({ "on" })
@@ -1913,7 +1918,89 @@ do
 	check("slash: cap usage", ns.logs[#ns.logs] == "Usage: /fsg cap on|off (cap FPS at your target)")
 	local names = {}
 	for i, g in ipairs(S.GOALS) do names[i] = g.key .. "=" .. g.name end
-	check("goals: Performance, Balanced, Fidelity", table.concat(names, ",") == "fps=Performance,balanced=Balanced,fidelity=Fidelity", table.concat(names, ","))
+	check("goals: Performance, Balanced, Fidelity, Battery Saver", table.concat(names, ",") == "fps=Performance,balanced=Balanced,fidelity=Fidelity,battery=Battery Saver", table.concat(names, ","))
+end
+
+-- Battery Saver: the cap whatever the box says, nothing above the profile.
+local function aboveProfile(from)
+	local n = 0
+	for i = (from or 0) + 1, #ns.writes do
+		local c, v = ns.writes[i][1], ns.writes[i][2]
+		if profile[c] ~= nil and tonumber(v) > profile[c] + 1e-6 then n = n + 1 end
+	end
+	return n
+end
+do
+	local S = fresh()
+	S.SetScaleMax(1.5)
+	S.SetGoal("battery")
+	start(S, 60)
+	run(600, 120)
+	check("battery: 10 minutes at twice the target write nothing above the profile", aboveProfile() == 0 and store.maxFPS == 60, aboveProfile())
+	local n = #ns.writes
+	run(300, 50)
+	local cut = #decisions(n) > 0 and store.RenderScale < 1
+	n = #ns.writes
+	run(1800, 90)
+	local back = true
+	for c, v in pairs(PROFILE) do if not near(tonumber(store[c]), v) then back = false end end
+	check("battery: cuts below the profile and raises back to it, no further", cut and back and aboveProfile(n) == 0, store.RenderScale)
+	-- Balanced with the box: the same headroom raises above the profile.
+	S = fresh()
+	S.SetScaleMax(1.5)
+	S.SetCap(true)
+	start(S, 60)
+	run(600, 120)
+	check("battery: Balanced with the box still raises above the profile", aboveProfile() > 0, aboveProfile())
+end
+do
+	-- The cap with the box off; given back once on each way out.
+	local S = fresh()
+	store.useMaxFPS, store.maxFPS = "1", 73
+	S.SetGoal("battery")
+	start(S, 60)
+	check("battery: caps with the box off", not S.Cap() and store.maxFPS == 60 and tonumber(store.useMaxFPS) == 1 and S.State().capped == true and ns.db.smart.ecoCap.maxFPS == 73)
+	local n = #ns.writes
+	S.SetGoal("balanced")
+	S.SetGoal("fidelity")
+	check("battery: a goal change gives the cap back once", store.maxFPS == 73 and ns.db.smart.ecoCap == nil and capWrites(n) == 2 and S.State().capped == false, capWrites(n))
+	S.SetGoal("battery")
+	check("battery: back to Battery Saver caps again", store.maxFPS == 60)
+	n = #ns.writes
+	S.SetLocationGoal("outdoor", "fps")
+	go("map:9", "outdoor", "Fields")
+	go("map:10", "outdoor", "Hills")
+	check("battery: a place with another goal gives it back once", store.maxFPS == 73 and capWrites(n) == 2 and S.Goal() == "fps", capWrites(n))
+	go("map:1", "city", "Stormwind City")
+	check("battery: back in a Battery Saver place caps again", store.maxFPS == 60)
+	n = #ns.writes
+	S.SetEnabled(false)
+	S.SetEnabled(false)
+	check("battery: smart off (and restore) gives it back once", store.maxFPS == 73 and capWrites(n) == 2, capWrites(n))
+	S.SetEnabled(true)
+	n = #ns.writes
+	S.SetCap(true)
+	S.SetGoal("balanced")
+	check("battery: the box keeps the cap past a goal change", store.maxFPS == 60 and capWrites(n) == 0 and S.State().capped == true, capWrites(n))
+	-- A kind of place with Battery Saver as its own goal: the cap only there.
+	S = fresh()
+	store.useMaxFPS, store.maxFPS = "1", 73
+	S.SetLocationGoal("raid", "battery")
+	start(S, 60)
+	local before = store.maxFPS
+	go("map:20", "raid", "Raid")
+	local inRaid = store.maxFPS
+	go("map:1", "city", "Stormwind City")
+	check("battery: a place kind's own Battery Saver caps only there", before == 73 and inRaid == 60 and store.maxFPS == 73, before .. "/" .. inRaid .. "/" .. store.maxFPS)
+end
+do
+	-- Into Battery Saver, what Smart raised above the profile comes back, even one render scale rung.
+	local S = fresh()
+	start(S, 60)
+	run(30, 62)
+	store.RenderScale = 1.05
+	S.SetGoal("battery")
+	check("battery: into it, the profile comes back from above", near(store.RenderScale, 1.0), store.RenderScale)
 end
 
 do
@@ -2023,7 +2110,7 @@ do
 	local S = fresh()
 	check("goal/pace: defaults", S.Goal() == "balanced" and S.Pace() == "balanced" and S.State().style == "Balanced · Balanced")
 	check("goal/pace: unknown refused", S.SetGoal("turbo") == nil and S.SetPace("quality") == nil)
-	check("goal/pace: lists", #S.GOALS == 3 and S.GOALS[1].name == "Performance" and S.SetGoal("eco") == nil and S.GOALS[3].desc == "Your target is a minimum; spends spare FPS on looks." and #S.PACES == 3 and S.PACES[3].desc == "Changes only when you enter a new area.")
+	check("goal/pace: lists", #S.GOALS == 4 and S.GOALS[1].name == "Performance" and S.SetGoal("eco") == nil and S.GOALS[4].desc == "Saves battery: caps your FPS at the target and never raises quality above your profile." and S.GOALS[3].desc == "Your target is a minimum; spends spare FPS on looks." and #S.PACES == 3 and S.PACES[3].desc == "Changes only when you enter a new area.")
 	S.SetGoal("fps")
 	check("location goal: override wins", S.SetLocationGoal("city", "fidelity") and S.Goal("city") == "fidelity" and S.Goal("outdoor") == "fps")
 	S.SetLocationGoal("city", nil)

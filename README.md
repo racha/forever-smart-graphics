@@ -13,7 +13,7 @@ Prefer full control? Build your own profiles and have them switch by themselves 
 ## What it does
 
 - **Smart mode**: pick a target FPS and leave it on. It lowers the settings you notice least first, in small steps, and raises quality again when there is room. Settings that gain almost no FPS are kept where they are and lowered only as a last resort.
-  - **Goal**: Performance, Balanced or Fidelity.
+  - **Goal**: Performance, Balanced, Fidelity or Battery Saver (caps FPS at your target and never raises quality above your profile).
   - **Cap FPS at my target**: the game never draws more frames than your target. Steadier, cooler and easier on the battery, with any goal.
   - **Change settings only when I enter a new area**: a checkbox that keeps Smart mode still while you play; it adjusts only as you arrive somewhere.
   - It judges several seconds of play, never a single frame. Loading screens, time spent tabbed out and short stutters don't count.
@@ -30,7 +30,7 @@ Prefer full control? Build your own profiles and have them switch by themselves 
 - **Macros**: hold any profile from a button and go back to automatic with the next press.
 - **Find my best settings**: a one-time guided run that saves one profile and then leaves your settings alone.
 - **Beyond Ultra**: every setting in the game's menu at its top, plus hidden engine settings the menu can't reach, set high: grass density and distance, terrain, building and horizon distance, object detail, shadow map size and cascades, reflections, soft shadows, sun shafts and sharpening. Render scale stays at 100%. The heaviest preset.
-- **FPS on the minimap**: a small readout under the zone name that pulses when the addon changes something.
+- **FPS on the minimap**: a small readout beside the zone name that glows when the addon changes something.
 - **Quiet by default**: every notification is off until you turn it on.
 - **Restore my original settings**: puts back the settings you had before the addon, any time.
 
@@ -67,7 +67,7 @@ Get it from CurseForge, or download the zip from Releases and unzip it into `Wor
 | `/fsg` | open or close the window |
 | `/fsg status` | where you are, the active profile, Smart state, FPS |
 | `/fsg smart on\|off`, `/fsg target <fps>`, `/fsg floor <percent>`, `/fsg maxscale <percent>` | Smart mode, with its lowest and highest render scale |
-| `/fsg goal <performance\|balanced\|fidelity>`, `/fsg pace <aggressive\|balanced\|smooth>`, `/fsg cap on\|off` | Smart mode's goal, pace and FPS cap |
+| `/fsg goal <performance\|balanced\|fidelity\|battery>`, `/fsg pace <aggressive\|balanced\|smooth>`, `/fsg cap on\|off` | Smart mode's goal, pace and FPS cap |
 | `/fsg findbest <fps>`, `/fsg finish`, `/fsg stop` | Find my best settings |
 | `/fsg use <profile name>` | use that profile everywhere |
 | `/fsg profile <name>`, `/fsg profile auto`, `/fsg profile toggle <name>` | hold a profile everywhere until you go back to automatic (for macros) |

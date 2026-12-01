@@ -141,7 +141,7 @@ local OVERRIDE_PATTERNS = { "^map:%d+$", "^instance:%d+$" }
 local EXTRA_CVARS = { "useTargetFPS", "maxFPS", "useMaxFPS" }
 ns.EXTRA_CVARS = EXTRA_CVARS
 -- Smart.lua's GOALS and PACES keys; engine_spec checks that both lists still agree.
-local GOALS = { fps = true, balanced = true, fidelity = true }
+local GOALS = { fps = true, balanced = true, fidelity = true, battery = true }
 local PACES = { aggressive = true, balanced = true, smooth = true }
 local DEFAULT_GOAL, DEFAULT_PACE = "balanced", "balanced"
 local NOTIFICATIONS = { "announce", "suggest", "smartNotice", "notifyProfile", "chatLog", "chatLogSmart" }
@@ -249,8 +249,8 @@ local function repairSmart(db, fix, older)
 	smart.scaleFloor = within(smart.scaleFloor, floor[1], floor[2], floor[3])
 	local top = ns.SMART_SCALE_MAX
 	smart.scaleMax = within(smart.scaleMax, top[1], top[2], top[3])
-	-- The Eco goal became Performance with Cap FPS at my target (1.1.0): a move, not damage, so no "repaired" line.
-	if smart.goal == "eco" then smart.goal, smart.capAtTarget = "fps", true end
+	-- 1.0.0's Eco goal is Battery Saver (1.1.0): a rename, not damage, so no "repaired" line.
+	if smart.goal == "eco" then smart.goal = "battery" end
 	smart.capAtTarget = smart.capAtTarget == true or nil
 	smart.raidSetWas = smart.raidSetWas == true or nil
 	smart.measureOffered = smart.measureOffered == true or nil
@@ -262,7 +262,7 @@ local function repairSmart(db, fix, older)
 	local goals, known = {}, {}
 	for _, key in ipairs(LOCATION_KEYS) do known[key] = true end
 	for key, goal in pairs(asTable(smart.goals)) do
-		if goal == "eco" then goal = "fps" end
+		if goal == "eco" then goal = "battery" end
 		if known[key] and GOALS[goal] then goals[key] = goal else fix("smart.goals." .. tostring(key)) end
 	end
 	smart.goals = goals
@@ -392,7 +392,7 @@ end)
 local HELP = "/fsg opens the window (so do the addon compartment and the minimap button). Commands: status"
 	.. " | use <profile name> (that profile everywhere) | profile <name>|auto|toggle <name> (hold a profile, for macros)"
 	.. " | restore (your original settings; Forever Smart Graphics turns off) | applynow (a waiting texture change)"
-	.. " | smart on|off | goal <performance|balanced|fidelity> | cap on|off (cap FPS at your target) | goal <location> <goal|default> | pace <aggressive|balanced|smooth>"
+	.. " | smart on|off | goal <performance|balanced|fidelity|battery> | cap on|off (cap FPS at your target) | goal <location> <goal|default> | pace <aggressive|balanced|smooth>"
 	.. " | target <fps> | floor <percent> | maxscale <percent> | findbest <fps> | finish | stop (Find my best settings)"
 	.. " | measure (what each setting costs on this computer) | report (text for a bug report)"
 	.. " | log on|off (settings changes in chat) | log smart on|off (Smart mode steps too) | whatsnew (what changed in this version) | debug on|off | selftest | help"

@@ -119,6 +119,7 @@ function Obj:SetPoint(point, rel, relPoint, x, y)
 	if self.point == "TOPLEFT" and point ~= "TOPLEFT" and not self.cleared then return end
 	self.cleared = false
 	self.point, self.rel, self.x, self.y = point, rel, x or 0, y or 0
+	self.relPoint = type(relPoint) == "string" and relPoint or nil
 end
 function Obj:ClearAllPoints() self.cleared = true end
 function Obj:Abs()

@@ -1489,8 +1489,8 @@ W.lines = {}
 W.slash("status")
 assert(W.said("Default %(no profile set for this place%)"), "status wording")
 
--- C1: a saved Eco goal (global or per kind of place) loads as Performance (fps) with Cap FPS at my target on, with
--- no "repaired" line; the box stays as it was across a reload; any other value of the box becomes nil.
+-- C1: a saved 1.0.0 Eco goal (global or per kind of place) loads as Battery Saver with no "repaired" line and the box
+-- left as it was; a beta.1 table already moved to Performance with the box on is untouched; both survive a reload.
 W = new()
 W.login()
 W.fire("PLAYER_LOGOUT")
@@ -1500,20 +1500,30 @@ saved.smart.goal, saved.smart.goals = "eco", { raid = "eco", city = "fidelity" }
 W = new({ db = saved })
 W.login()
 local s = W.ns.db.smart
-assert(s.goal == "fps" and s.capAtTarget == true and s.goals.raid == "fps" and s.goals.city == "fidelity" and not W.said("repaired"), "global and per-place Eco")
+assert(s.goal == "battery" and s.capAtTarget == nil and s.goals.raid == "battery" and s.goals.city == "fidelity" and not W.said("repaired"), "global and per-place Eco")
 W.fire("PLAYER_LOGOUT")
 local R = new({ db = W.copy(ForeverSmartGraphicsDB) })
 R.login()
-assert(R.ns.db.smart.goal == "fps" and R.ns.db.smart.capAtTarget == true and not R.said("repaired"), "capAtTarget survives a reload")
+assert(R.ns.db.smart.goal == "battery" and R.ns.db.smart.goals.raid == "battery" and not R.said("repaired"), "Battery Saver survives a reload")
+saved = W.copy(clean)
+saved.smart.goal, saved.smart.goals, saved.smart.capAtTarget = "fps", { raid = "fps" }, true
+R = new({ db = saved })
+R.login()
+s = R.ns.db.smart
+assert(s.goal == "fps" and s.goals.raid == "fps" and s.capAtTarget == true and not R.said("repaired"), "a beta.1 table is untouched")
+R.fire("PLAYER_LOGOUT")
+R = new({ db = R.copy(ForeverSmartGraphicsDB) })
+R.login()
+assert(R.ns.db.smart.goal == "fps" and R.ns.db.smart.capAtTarget == true, "and survives a reload")
 saved = W.copy(clean)
 saved.smart.goal, saved.smart.goals, saved.smart.capAtTarget = "balanced", { raid = "eco" }, "yes"
 R = new({ db = saved })
 R.login()
-assert(R.ns.db.smart.goal == "balanced" and R.ns.db.smart.goals.raid == "fps" and R.ns.db.smart.capAtTarget == nil and not R.said("repaired"), "a per-place Eco alone keeps the box as it was")
+assert(R.ns.db.smart.goal == "balanced" and R.ns.db.smart.goals.raid == "battery" and R.ns.db.smart.capAtTarget == nil and not R.said("repaired"), "a per-place Eco alone; a bad box becomes nil")
 R.slash("help")
-assert(R.said("goal <performance|balanced|fidelity> | cap on|off %(cap FPS at your target%)") and not R.said("eco"), "help line")
+assert(R.said("goal <performance|balanced|fidelity|battery> | cap on|off %(cap FPS at your target%)") and not R.said("eco"), "help line")
 -- Status and report name the goal and say whether FPS is capped at the target.
-local GOALS = { { key = "fps", name = "Performance" }, { key = "balanced", name = "Balanced" }, { key = "fidelity", name = "Fidelity" } }
+local GOALS = { { key = "fps", name = "Performance" }, { key = "balanced", name = "Balanced" }, { key = "fidelity", name = "Fidelity" }, { key = "battery", name = "Battery Saver" } }
 local cap = true
 R.ns.Smart = { GOALS = GOALS, Enabled = function() return true end, Goal = function() return "fps" end, Cap = function() return cap end,
 	State = function() return { status = "holding 60", goalKey = "fps", paceKey = "smooth", fps = 60 } end }
@@ -1527,6 +1537,17 @@ assert(R.ns.Report():find("FPS capped at target: no", 1, true), "box off")
 R.ns.Smart.Cap = nil
 R.ns.db.smart.capAtTarget = true
 assert(R.ns.Report():find("FPS capped at target: yes", 1, true), "no Smart.Cap yet: the saved box")
+-- Battery Saver: State().capped says yes with the box off; it wins over Smart.Cap.
+R.ns.Smart.Cap, R.ns.db.smart.capAtTarget = function() return false end, nil
+R.ns.Smart.Goal = function() return "battery" end
+R.ns.Smart.State = function() return { status = "holding 60", goalKey = "battery", paceKey = "smooth", fps = 60, capped = true } end
+R.lines = {}
+R.slash("status")
+assert(R.said("smart goal Battery Saver · FPS capped at target: yes"), "status: Battery Saver capped")
+report = R.ns.Report()
+assert(report:find("Smart goal and pace: Battery Saver, smooth", 1, true) and report:find("FPS capped at target: yes", 1, true), "report: Battery Saver capped")
+R.ns.Smart.State = function() return { status = "holding 60", goalKey = "balanced", paceKey = "smooth", capped = false } end
+assert(R.ns.Report():find("FPS capped at target: no", 1, true), "State().capped false")
 
 -- E5: ResampleSharpness is a hidden 0..2 setting, not a Smart knob; an older saved table gains its original once.
 W = new()

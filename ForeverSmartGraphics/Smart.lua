@@ -14,7 +14,8 @@
 --                           "at floor"|"best look at target"|"pre-adjusted"|"in combat"; StatusText() the player's words
 --   Bottleneck()            nil | { cpu = true | nil, ceiling = fps | nil } the current zone's own limit (smart mode on or off)
 --   Goal(locKey), SetGoal(name), SetLocationGoal(locKey, name | nil), GOALS { { key, name, desc }, ... } (fps = Performance)
---   SetCap(on), Cap()       Cap FPS at my target (any goal): the game's frame cap at the target while smart mode is on
+--                           battery = Battery Saver: the cap always, nothing above the profile
+--   SetCap(on), Cap()       Cap FPS at my target (the box; Battery Saver caps without it): the frame cap at the target
 --   Pace(), SetPace(name), PACES { { key, name, desc }, ... }
 --   Ladder()                { { cvar, from, to }, ... } the rungs down from the profile for this place and goal
 --   ResetLearning(locKey)   nil = every zone and the machine-wide gains (measured ones too)
@@ -46,6 +47,8 @@ local GOALS = {
 	fps = { name = "Performance", lowerAt = 0.97, raiseAt = 1.15, cpuFirst = true, lightMin = 0 },
 	balanced = { name = "Balanced", lowerAt = LOWER_AT, raiseAt = RAISE_AT, lightMin = 1 },
 	fidelity = { name = "Fidelity", lowerAt = 0.85, raiseAt = 1.05, lightMin = 1, minScale = 0.90 },
+	-- Battery Saver: the frame cap at the target saves the GPU's idle time between frames; nothing goes above the profile.
+	battery = { name = "Battery Saver", lowerAt = LOWER_AT, raiseAt = RAISE_AT, lightMin = 1, battery = true },
 }
 local PACES = {
 	aggressive = { name = "Aggressive", lowerN = 5, lowerDwell = 4, fastLower = 2, raiseDwell = 20, settle = 30, budget = 12 },
@@ -67,6 +70,7 @@ Smart.GOALS = {
 	{ key = "fps", name = "Performance", desc = "Holds your target first; trims effects early." },
 	{ key = "balanced", name = "Balanced", desc = "Best mix of looks and speed for your target." },
 	{ key = "fidelity", name = "Fidelity", desc = "Your target is a minimum; spends spare FPS on looks." },
+	{ key = "battery", name = "Battery Saver", desc = "Saves battery: caps your FPS at the target and never raises quality above your profile." },
 }
 Smart.PACES = {
 	{ key = "aggressive", name = "Aggressive", desc = "Changes on the go and reacts fast." },
@@ -706,6 +710,7 @@ local function buildLadder()
 			end
 		end
 	end
+	if m.battery then return rungs, ups, bonus end
 	-- Above the profile, the costly knobs (probes at the ceiling): render scale to full, then SSAO, compute, lighting,
 	-- soft shadows last.
 	for cvar, value in pairs(base) do v[cvar], skipped[cvar] = value, nil end
@@ -1091,7 +1096,8 @@ end
 function ladder.near(want)
 	for cvar, value in pairs(want) do
 		local v = current(cvar)
-		if v ~= nil and usable(cvar) and not same(cvar, v, value) and not (cvar == SCALE and math.abs(v - value) <= SCALE_STEP + 1e-6) then return false end
+		local close = v ~= nil and cvar == SCALE and math.abs(v - value) <= SCALE_STEP + 1e-6 and not (activeMode().battery and v > baseValues()[SCALE] + HALF)
+		if v ~= nil and usable(cvar) and not same(cvar, v, value) and not close then return false end
 	end
 	return true
 end
@@ -1826,15 +1832,16 @@ local function dropStaleLearning()
 end
 
 -- Cap FPS at my target: the player's own cap is saved once when the cap takes over and written back once when it stops
--- applying (box unticked, smart mode off, restore, or a login where it no longer applies); the saved cap goes only once
+-- applying (box unticked and not Battery Saver, smart mode off, restore, or a login where it no longer applies); the saved cap goes only once
 -- both read back (in combat Apply holds them; combat end tries again). It caps at the target, or the
 -- player's own cap when that is lower. The fps seen under our cap is then forgotten so it is never taken for the
 -- display's limit.
 local function syncCap()
 	local smart, Apply = cfg(), ns.Apply
 	if not (smart and Apply and Apply.Write) then return end
-	local reason = "smart mode (Cap FPS at my target)"
-	if Smart.Enabled() and smart.capAtTarget then
+	local battery = activeMode().battery
+	local reason = battery and "smart mode (Battery Saver)" or "smart mode (Cap FPS at my target)"
+	if Smart.Enabled() and (smart.capAtTarget or battery) then
 		if not capHolds() then smart.ecoCap = { useMaxFPS = tonumber(getCVar("useMaxFPS")) or 0, maxFPS = tonumber(getCVar("maxFPS")) or 0 } end
 		local saved, target = smart.ecoCap, setting("target")
 		local own = tonumber(saved.useMaxFPS) == 1 and tonumber(saved.maxFPS) or 0
@@ -1858,13 +1865,16 @@ local function syncCap()
 	longN = 0
 end
 
--- Re-reads the goal and pace for this place; a change is announced.
+-- Re-reads the goal and pace for this place; a change is announced. Into Battery Saver, the profile comes back from
+-- anything Smart had raised above it.
 local function syncMode()
 	syncCap()
 	local key = activeMode().name
 	if key == modeShown then return end
+	local intoBattery = modeShown ~= nil and activeMode().battery
 	modeShown = key
 	dirtyLadder()
+	if intoBattery and Smart.Enabled() then refresh("smart") end
 	notify(true)
 end
 
@@ -2032,7 +2042,7 @@ function Smart.State()
 	state.free = ns.Catalog and ns.Catalog.LIST and freeOn() or false
 	-- Frame times: the 1% low and slow frames (over 50 ms) per minute, from 60 valid seconds.
 	local cur, prev, total = sampler.ftCur, sampler.ftPrev, 0
-	state.capped = Smart.Enabled() and Smart.Cap() and capHolds()
+	state.capped = Smart.Enabled() and (Smart.Cap() or activeMode().battery == true) and capHolds()
 	state.low1, state.calm, state.raidSet = nil, not not (calm.waitAt and now() - calm.waitAt <= CALM.askGap), ladder.raidSet()
 	if sampler.ftCurN + sampler.ftPrevN >= MEASURE.statMin then
 		for b = 1, MEASURE.ftTop + 1 do total = total + cur[b] + prev[b] end
@@ -2364,13 +2374,7 @@ ns.On("FSG_READY", function()
 		if not (p and p >= LIMITS.topMin * 100 and p <= LIMITS.topMax * 100) then return say("Usage: /fsg maxscale <percent 100-200>") end
 		say("Render scale maximum " .. math.floor(Smart.SetScaleMax(p / 100) * 100 + 0.5) .. "%")
 	end
-	-- Eco is now Performance with the cap on.
-	local alias = { performance = "fps", eco = "fps" }
-	local function capFor(word)
-		if word ~= "eco" then return end
-		Smart.SetCap(true)
-		say("Eco is now Performance with Cap FPS at my target on.")
-	end
+	local alias = { performance = "fps", batterysaver = "battery", eco = "battery" }
 	commands.cap = function(args)
 		local on = onOff(argText(args):lower():match("%S+"))
 		if on == nil then return say("Usage: /fsg cap on|off (cap FPS at your target)") end
@@ -2378,21 +2382,18 @@ ns.On("FSG_READY", function()
 	end
 	commands.goal = function(args)
 		local first, second = argText(args):lower():match("^%s*(%S*)%s*(%S*)")
-		local firstWord, secondWord = first, second
 		first, second = alias[first] or first, alias[second] or second
 		if GOALS[first] and second == "" then
-			capFor(firstWord)
 			Smart.SetGoal(first)
 			return say("Smart goal: " .. GOALS[first].name)
 		end
 		local labels = ns.Location and ns.Location.LABELS
 		local known = labels and labels[first]
 		if known and (GOALS[second] or second == "default") then
-			capFor(secondWord)
 			Smart.SetLocationGoal(first, GOALS[second] and second or nil)
 			return say(known .. ": " .. (GOALS[second] and GOALS[second].name or ("follows " .. GOALS[Smart.Goal("")].name)))
 		end
-		say("Smart: " .. activeMode().name .. ". Usage: /fsg goal <performance|balanced|fidelity> or /fsg goal <location> <goal|default>")
+		say("Smart: " .. activeMode().name .. ". Usage: /fsg goal <performance|balanced|fidelity|battery> or /fsg goal <location> <goal|default>")
 	end
 	commands.pace = function(args)
 		local first = argText(args):lower():match("%S+")

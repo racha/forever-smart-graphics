@@ -635,24 +635,25 @@ ns.On("FSG_READY", UI.UpdateMinimapButton)
 
 -- Show FPS on minimap (options.minimapFps): our own readout in the zone box's art. WoW Forever loads the Camelot
 -- minimap (Blizzard_Minimap.toc: [Game] files for camelot): the zone box is one atlas, ui-hud-minimap-header-button at
--- its own size (152 x 23), with GameFontHighlightSmall 8 in (Camelot/MinimapZoneTextButton.xml:9-22); the addon count
--- under the calendar is ui-hud-minimap-addon-indicator, 23 x 22, 1 into the calendar (Camelot/AddonCompartment.xml:
--- 9-11, 31). Ours is the zone box's atlas cut in three (the ends kept, the middle stretched to the text), 23 tall, in
--- the same font, under the zone box with left edges aligned and the count's 1 overlap, at the minimap cluster's
--- scale; without the zone box, under the minimap. No other background: if the atlas is missing it shows no frame.
+-- its own size (152 x 23), with GameFontHighlightSmall 8 in (Camelot/MinimapZoneTextButton.xml:9-22). Ours is the
+-- zone box's atlas cut in three (the ends kept, the middle stretched), 23 tall, in the same font, one fixed width
+-- (the widest reading, "999 fps", plus the padding) with the number centred, so it never jumps as the number changes.
+-- It sits left of the tracking magnifier (MinimapCluster.Tracking, 17 x 17 left of the zone box, its 23 wide button
+-- centred on it: Mainline/Minimap.xml:25-44, Camelot/MinimapTrackingButton.xml:11), vertically centred on it and
+-- clear of the button's 3 px overhang, at its scale; without the magnifier, under the zone box with left edges
+-- aligned and the addon count's 1 overlap (Camelot/AddonCompartment.xml:9-11, 31); without either, under the
+-- minimap. No other background: if the atlas is missing it shows no frame.
 -- White normally; yellow within 15% under the goal (Smart's goal, else the target), red below. A plain button on
 -- UIParent: only its own anchors and scale are set (nothing of Blizzard's is written), mouse only, up in combat. A
 -- ticker every 0.5 s runs only while the option is on; it hides with the minimap.
-local FPS_EVERY, FPS_WARN, FPS_H, FPS_PAD, FPS_OVERLAP = 0.5, 0.85, 23, 16, 1
+local FPS_EVERY, FPS_WARN, FPS_H, FPS_PAD, FPS_OVERLAP, FPS_GAP = 0.5, 0.85, 23, 16, 1, 4
 local FPS_ATLAS, FPS_CAP = "ui-hud-minimap-header-button", 10
 local FPS_COLORS = { good = HIGHLIGHT_FONT_COLOR, warn = YELLOW_FONT_COLOR, bad = RED_FONT_COLOR }
 local fpsFrame, fpsTicker
--- The change signal: a gold glow (our glow texture) that pulses once over PULSE_FOR, and a mark beside the number for
--- MARK_FOR (the notice's minimal scroll bar arrows, or a dot), fading out over MARK_FADE. The last BATCHES_KEPT
--- batches stay in memory for the tooltip, LAST_LINES lines at most. Never saved.
-local PULSE_FOR, MARK_FOR, MARK_FADE, MARK_W, BATCHES_KEPT, LAST_LINES = 1.2, 6, 0.8, 10, 3, 5
+-- The change signal: a gold glow (our glow texture) that pulses once over PULSE_FOR. The last BATCHES_KEPT batches
+-- stay in memory for the tooltip, LAST_LINES lines at most. Never saved.
+local PULSE_FOR, BATCHES_KEPT, LAST_LINES = 1.2, 3, 5
 local GLOW = "Interface\\AddOns\\ForeverSmartGraphics\\Media\\glow"
-local MARKS = { up = "minimal-scrollbar-arrow-top", down = "minimal-scrollbar-arrow-bottom" }
 local batches = {}
 
 function UI.FpsPulseOn() return ns.db.options.fpsPulse ~= false end
@@ -699,9 +700,10 @@ local function fpsTip(self)
 	UI.Tooltip(self, { title = L.TITLE, lines = lines, side = "left" })
 end
 
--- The zone bar (MinimapCluster.ZoneTextButton) is read only, never written.
+-- The magnifier (MinimapCluster.Tracking) and the zone bar (MinimapCluster.ZoneTextButton) are read only, never written.
 local function fpsAnchor()
-	local zone = MinimapCluster and MinimapCluster.ZoneTextButton
+	local tracking, zone = MinimapCluster and MinimapCluster.Tracking, MinimapCluster and MinimapCluster.ZoneTextButton
+	if tracking and tracking:IsVisible() then return "tracking", "RIGHT", tracking, "LEFT", -FPS_GAP, 0, tracking end
 	if zone and zone:IsVisible() then return "zone", "TOPLEFT", zone, "BOTTOMLEFT", 0, FPS_OVERLAP, zone end
 	return "minimap", "TOP", Minimap, "BOTTOM", 0, -6, Minimap
 end
@@ -710,57 +712,20 @@ local function placeFps()
 	local key, point, rel, relPoint, x, y, scaleOf = fpsAnchor()
 	local scale = (scaleOf:GetEffectiveScale() or 1) / (UIParent:GetEffectiveScale() or 1)
 	if fpsFrame:GetScale() ~= scale then fpsFrame:SetScale(scale) end
-	if fpsFrame.anchor == key then return end
-	fpsFrame.anchor = key
+	if fpsFrame.anchor == key and fpsFrame.anchorTo == rel then return end
+	fpsFrame.anchor, fpsFrame.anchorTo = key, rel
 	fpsFrame:ClearAllPoints()
 	fpsFrame:SetPoint(point, rel, relPoint, x, y)
 end
 
-local tickFps
-
--- The mark beside the number: the last batch's for MARK_FOR, else a steady dot while Smart tests a raise.
-local function drawMark()
-	local mark, now = fpsFrame.mark, GetTime()
-	local kind = fpsFrame.markUntil and now < fpsFrame.markUntil and fpsFrame.markKind
-	local testing = not kind and ns.Smart and ns.Smart.State and (ns.Smart.State() or {}).status == "raising (testing)"
-	kind = kind or (testing and "dot")
-	mark:SetShown(kind and true or false)
-	fpsFrame.text:SetPoint("CENTER", kind and -MARK_W / 2 or 0, -1)
-	if not kind then return end
-
-	if kind == "dot" then
-		mark:SetTexture(nil)
-		mark:SetColorTexture(1, 0.82, 0, 1)
-		mark:SetSize(3, 3)
-	else
-		mark:SetAtlas(MARKS[kind])
-		mark:SetSize(8, 5)
-	end
-	local left = fpsFrame.markUntil and fpsFrame.markKind and (fpsFrame.markUntil - now) or MARK_FADE
-	mark:SetAlpha(math.min(1, left / MARK_FADE))
-end
-
--- Every batch of changes: kept for the tooltip; with the readout and the pulse on, one glow and a mark. All up or
--- all down shows its arrow; a mix or a profile switch, a dot.
+-- Every batch of changes: kept for the tooltip; with the readout and the pulse on, one glow.
 local function signal(changes, source)
 	table.insert(batches, { t = GetTime(), source = source, changes = changes })
 	while #batches > BATCHES_KEPT do table.remove(batches, 1) end
 	if not (fpsFrame and fpsFrame:IsShown() and UI.MinimapFpsOn() and UI.FpsPulseOn()) then return end
 
-	local up, down = 0, 0
-	for _, change in ipairs(changes) do
-		local from, to = tonumber(change.from), tonumber(change.to)
-		if from and to and to > from then up = up + 1 elseif from and to and to < from then down = down + 1 end
-	end
-	local kind = "dot"
-	if source ~= "profile" and down == 0 and up > 0 then kind = "up" end
-	if source ~= "profile" and up == 0 and down > 0 then kind = "down" end
-	fpsFrame.markKind, fpsFrame.markUntil = kind, GetTime() + MARK_FOR
 	fpsFrame.pulse:Stop()
 	fpsFrame.pulse:Play()
-	tickFps()
-	C_Timer.After(MARK_FOR - MARK_FADE / 2, function() if fpsFrame:IsShown() then tickFps() end end)
-	C_Timer.After(MARK_FOR, function() if fpsFrame:IsShown() then tickFps() end end)
 end
 
 ns.On("FSG_CHANGES", function(a, b)
@@ -769,7 +734,7 @@ ns.On("FSG_CHANGES", function(a, b)
 	if type(changes) == "table" and #changes > 0 then signal(changes, source) end
 end)
 
-function tickFps()
+local function tickFps()
 	local shown = Minimap:IsVisible()
 	fpsFrame:SetShown(shown)
 	if not shown then return end
@@ -778,8 +743,6 @@ function tickFps()
 	local fps = math.floor((tonumber(ns.plain(GetFramerate())) or 0) + 0.5)
 	fpsFrame.text:SetText(string.format(L.FPS, fps))
 	fpsFrame.text:SetTextColor(FPS_COLORS[UI.FpsColor(fps, fpsGoal())]:GetRGB())
-	drawMark()
-	fpsFrame:SetWidth(fpsFrame.text:GetStringWidth() + FPS_PAD + (fpsFrame.mark:IsShown() and MARK_W or 0))
 	if UI.TooltipOwner and UI.TooltipOwner() == fpsFrame then fpsTip(fpsFrame) end
 end
 
@@ -792,9 +755,8 @@ local function buildMinimapFps()
 	frame.slices = UI.ThreeSlice(frame, FPS_ATLAS, FPS_CAP)
 	frame.text = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	frame.text:SetPoint("CENTER", 0, -1)
-	frame.mark = frame:CreateTexture(nil, "OVERLAY")
-	frame.mark:SetPoint("LEFT", frame.text, "RIGHT", 3, 0)
-	frame.mark:Hide()
+	frame.text:SetText(string.format(L.FPS, 999))
+	frame:SetWidth(math.ceil(frame.text:GetStringWidth()) + FPS_PAD)
 	frame.glow = frame:CreateTexture(nil, "BACKGROUND", nil, -1)
 	frame.glow:SetTexture(GLOW)
 	frame.glow:SetVertexColor(1, 0.82, 0, 1)

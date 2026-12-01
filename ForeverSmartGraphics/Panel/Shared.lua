@@ -255,6 +255,7 @@ UI.L = {
 	TARGET = "Target FPS",
 	TARGET_TIP = "The frame rate Smart mode holds. Your FPS cap wins if it is lower.",
 	CAP_TARGET = "Cap FPS at my target",
+	CAP_BATTERY = "Battery Saver always caps FPS at your target.",
 	CAP_TARGET_TIP = "The game never draws more frames than your target: steadier, cooler and easier on the battery. With Balanced or Fidelity, spare time under the cap still goes into looks. Your own frame cap comes back when this is off.",
 	FLOOR = "Render scale minimum",
 	FLOOR_TIP = "Smart mode never lowers render scale below this.",
@@ -360,7 +361,7 @@ UI.L = {
 	FPS_TIP_CHANGES = "Last changes",
 	FPS_TIP_CHANGE = "%s · %s: %s",
 	FPS_PULSE = "Pulse the minimap FPS on changes",
-	FPS_PULSE_TIP = "The minimap FPS glows once and shows an arrow for a few seconds when a setting changes: up, down, or a dot for a mix or a profile switch. Needs Show FPS on minimap.",
+	FPS_PULSE_TIP = "The minimap FPS glows once when a setting changes. Needs Show FPS on minimap.",
 	AGO_NOW = "just now",
 	AGO_SECONDS = "%d s ago",
 	AGO_MINUTES = "%d min ago",
@@ -1988,21 +1989,27 @@ end
 -- A Smart mode checkbox row on the Smart page and Overview: spec { label, tip, hint, isOn, setOn }; the hint (beside
 -- the box, also the tip's title) is for a wording too long for the label column. row.Draw(flow, nodes, enabled) lays
 -- it out and adds its focus node when enabled.
+-- spec.locked (optional): while it returns true the box shows ticked and greyed, cannot be changed, and lockedHint
+-- shows beside it; the saved value is left as it is.
 local function smartCheckRow(window, content, spec, refresh)
-	local label, isOn, hint = spec.label, spec.isOn, spec.hint
+	local label, hint, locked = spec.label, spec.hint, spec.locked or function() return false end
+	local function isOn() return locked() or spec.isOn() end
 	local row = UI.SettingRow(content, label)
 	row.onClick = function()
-		spec.setOn(not isOn())
+		if locked() then return end
+		spec.setOn(not spec.isOn())
 		refresh()
 	end
 	UI.RowCheckbox(row, row.onClick)
-	if hint then
+	if hint or spec.lockedHint then
 		UI.RowHint(row, hint, row.control)
 		row.hint:SetWidth(N.ROW_W - N.CENTER - N.CHECK_X - 30 - 8)
 		row.hint:SetWordWrap(false)
 	end
 	local tip = { title = hint or label, lines = { spec.tip }, side = "above" }
 	function row.Draw(flow, nodes, enabled)
+		enabled = enabled and not locked()
+		if spec.lockedHint then row.hint:SetText(locked() and spec.lockedHint or hint or "") end
 		row.control:Set(isOn())
 		UI.SetRowEnabled(row, enabled)
 		if row.hint then row.hint:SetFontObject(enabled and "GameFontHighlightSmall" or "GameFontDisableSmall") end
@@ -2012,11 +2019,13 @@ local function smartCheckRow(window, content, spec, refresh)
 	return row
 end
 
--- Cap FPS at my target, under Target FPS; nil while Smart has no cap switch.
+-- Cap FPS at my target, under Target FPS; nil while Smart has no cap switch. Battery Saver (the goal in use here)
+-- always caps, so the box shows ticked and greyed under it.
 function UI.CapRow(window, content, refresh)
 	local Smart = ns.Smart
 	if not (Smart and Smart.SetCap and Smart.Cap) then return end
-	return smartCheckRow(window, content, { label = L.CAP_TARGET, tip = L.CAP_TARGET_TIP, isOn = Smart.Cap, setOn = Smart.SetCap }, refresh)
+	local function battery() return Smart.Goal and Smart.Goal() == "battery" end
+	return smartCheckRow(window, content, { label = L.CAP_TARGET, tip = L.CAP_TARGET_TIP, isOn = Smart.Cap, setOn = Smart.SetCap, locked = battery, lockedHint = L.CAP_BATTERY }, refresh)
 end
 
 -- Change settings only when I enter a new area: ticked is the Smooth pace, unticked Balanced (Aggressive, set by
