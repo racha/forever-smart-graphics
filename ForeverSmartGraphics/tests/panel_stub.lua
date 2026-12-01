@@ -248,6 +248,7 @@ end
 function Obj:SetFocus() W.focus = self end
 function Obj:ClearFocus() if W.focus == self then W.focus = nil end end
 function Obj:HasFocus() return W.focus == self end
+function Obj:HighlightText(from, to) self.highlighted = { from or 0, to or -1 } end
 
 local TEMPLATES = {}
 TEMPLATES.ForeverSmartGraphicsWindowTemplate = function(f)

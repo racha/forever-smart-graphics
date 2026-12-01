@@ -66,6 +66,8 @@ Catalog.LIST = {
 	hidden("shadowNumCascades", "Shadow cascades", 1, 4, 1, { visual = 3 }),
 	hidden("assaoBlurPassCount", "AO smoothing", 0, 3, 1),
 	hidden("ResampleAlwaysSharpen", "Always sharpen", 0, 1, 1, { visual = 2, names = OFF_ON }),
+	-- The game's menu shows it reversed (2 - value): 0 is the sharpest.
+	hidden("ResampleSharpness", "Sharpness", 0, 2, 0.1, { kind = "range", visual = 2 }),
 	hidden("doodadLodScale", "Small object detail", 25, 400, 25, { visual = 2 }),
 }
 
@@ -109,6 +111,7 @@ local INFO = {
 	shadowrt = { "very high", "estimate", "Ray traced shadows: very accurate shadows on graphics cards with ray tracing. Ignored on hardware without it." },
 	shadowNumCascades = { "medium", "estimate", "How many layers of shadow detail are drawn from near to far. More keeps distant shadows sharp." },
 	assaoBlurPassCount = { "low", "estimate", "How much ambient occlusion is smoothed. More passes remove grain from corner shadows." },
+	ResampleSharpness = { "low", "estimate", "How strongly the picture is sharpened after scaling. Lower values are sharper; it matters most below 100% render scale." },
 	ResampleAlwaysSharpen = { "low", "estimate", "Adds a sharpening pass even at 100% render scale, for a crisper picture." },
 	doodadLodScale = { "medium", "estimate", "How far small props such as fences, crates and plants keep their full detail." },
 }
@@ -168,6 +171,28 @@ end
 function Catalog.Range(cvar)
 	local entry = Catalog.Get(cvar)
 	if entry then return entry.min, entry.max end
+end
+
+-- The game's Graphics menu greys out a value when its check returns an index into its ErrorMessages list (41 VRN_*
+-- reasons, Graphics.lua); nil or anything else is offered. The menu asks the quality settings through
+-- IsGraphicsSettingValueSupported and only these others through IsGraphicsCVarValueSupported: other cvars and
+-- non-menu values (render scale, hidden ranges) are never asked, so the game's answer for them means nothing.
+local VRN_COUNT = 41
+local MENU_CHECKED = { textureFilteringMode = true, shadowrt = true, vrsValar = true }
+
+-- false only when the game says this machine does not offer that value; an unknown or unclear answer is supported.
+function Catalog.Supported(cvar, value)
+	local entry, number = Catalog.Get(cvar), tonumber(value)
+	if not (entry and number and number % 1 == 0) then return true end
+	local quality = entry.group == "quality"
+	if not (quality or MENU_CHECKED[entry.cvar]) then return true end
+
+	local check = IsGraphicsCVarValueSupported
+	if quality then check = IsGraphicsSettingValueSupported end
+	if type(check) ~= "function" then return true end
+	local ok, reason = pcall(check, entry.cvar, number, false)
+	reason = ok and tonumber(ns.plain(reason))
+	return not (reason and reason % 1 == 0 and reason >= 1 and reason <= VRN_COUNT)
 end
 
 -- Rounds float noise away; whole numbers come back as integers (Lua 5.4 tests print 5, not 5.0).

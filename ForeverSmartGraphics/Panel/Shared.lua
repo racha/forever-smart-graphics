@@ -100,7 +100,8 @@ UI.L = {
 	GOAL = "Goal",
 	GOAL_TIP = "What Smart mode holds:",
 	PACE = "Pace",
-	PACE_TIP = "How eagerly Smart mode changes settings:",
+	PACE_SMOOTH = "Change settings only when I enter a new area",
+	PACE_SMOOTH_TIP = "Smart mode then only adjusts in the first moments after you arrive somewhere, and holds still the rest of the time.",
 	START_HINT = "One guided run, then it leaves settings alone",
 	CALIBRATE_TIP_CLOSES = "Closes this window. Turns Smart mode off.",
 	CALIBRATE_CONFIRM = "Start Find my best settings?",
@@ -132,9 +133,6 @@ UI.L = {
 	APPLIED_TEXTURE = "Texture change applied",
 	PROFILE_NOTICE = "Show profile switches on screen",
 	PROFILE_NOTICE_TIP = "A notice near the top of the screen when the profile in use changes, with what it changed.",
-	COMBAT_LOW = "Low FPS in this fight: %d / %d",
-	LOWER_NOW = "Lower now",
-	AFTER_COMBAT = "After combat",
 	SMART_NOTICE = "Show Smart mode activity on screen",
 	SMART_NOTICE_TIP = "A small notice near the top of the screen while Smart mode changes settings, then a short summary.",
 	CHAT_LOG_SMART = "Also log Smart mode changes in chat",
@@ -174,6 +172,8 @@ UI.L = {
 	COLUMN_PROFILE = "Profile",
 	COLUMN_STYLE = "Smart goal",
 	COLUMN_STYLE_OFF = "Smart goal (Smart mode is off)",
+	PER_KIND = "Different goal per kind of place",
+	PER_KIND_TIP = "Each kind of place can have its own goal instead of the Goal on the Smart mode page. Off puts every kind back on that Goal.",
 	YOU_ARE_HERE = "you are here",
 	GOAL_TYPE_TIP = "The Smart goal for every place that counts as %s. Same as Smart mode: the Goal on the Smart mode page.",
 	PLACES_WIN = "A specific place wins over its location type.",
@@ -204,7 +204,7 @@ UI.L = {
 	COLUMN_IMPACT = "FPS impact",
 	IMPACT_LINE = "FPS impact: %s (%s)",
 	IMPACT_PERCENT = "about %d%% per step, %s",
-	IMPACT_SOURCE = { measured = "measured on your PC", probe = "tested", estimate = "estimate" },
+	IMPACT_SOURCE = { measured = "measured on this computer", probe = "tested", estimate = "estimate" },
 	RESET_VALUE_TIP = "Clears this profile's own value; it uses the inherited one again.",
 	MODE_LINE = "%s: %s",
 	MODE_DEFAULT = "Same as Smart mode",
@@ -254,6 +254,8 @@ UI.L = {
 	SMART = "Smart mode",
 	TARGET = "Target FPS",
 	TARGET_TIP = "The frame rate Smart mode holds. Your FPS cap wins if it is lower.",
+	CAP_TARGET = "Cap FPS at my target",
+	CAP_TARGET_TIP = "The game never draws more frames than your target: steadier, cooler and easier on the battery. With Balanced or Fidelity, spare time under the cap still goes into looks. Your own frame cap comes back when this is off.",
 	FLOOR = "Render scale minimum",
 	FLOOR_TIP = "Smart mode never lowers render scale below this.",
 	SCALE_MAX = "Render scale maximum",
@@ -277,8 +279,30 @@ UI.L = {
 	PRE_ADJUSTED = "Pre-adjusted for %s",
 	PRE_ADJUSTED_SHORT = "Pre-adjusted",
 	LAGGED = "Places that lagged",
+	ADVANCED = "Advanced",
 	LAG_ROW = "avg %d · low %d fps · %d%% under target",
 	LAG_FIGHTS = " · fights -%d%%",
+	LAG_FIGHT_FPS = " · fights %d fps",
+	FRAME_LINE = "1%% low %d fps, %s stutters per minute",
+	FRAME_LINE_ONE = "1%% low %d fps, 1 stutter per minute",
+	LIMIT_CPU = "Your processor sets the limit here, not graphics.",
+	LIMIT_CEILING = "This place tops out around %d fps.",
+	BUSIEST_ADDONS = "Busiest addons: %s",
+	ADDON_SHARE = "%s %d%%",
+	RAID_HANDOVER = "Let Smart mode handle raids",
+	RAID_HANDOVER_CONFIRM = "Smart mode turns off the game's Raid and Battleground graphics set so it can adjust every setting in raids. The set comes back when Smart mode is off.",
+	RAID_HANDED_NOTE = "The Raid and Battleground set is off while Smart mode is on.",
+	RAID_GIVE_BACK = "Give it back",
+	RAID_SET_NOTE = "The game's Raid and Battleground graphics set is in use here, so Smart mode only adjusts render scale. Turn that set off in the game's Graphics menu to let Smart mode manage this place.",
+	STATUS_CALM = "waiting for you to stand still",
+	MEASURE = "Measure this machine",
+	MEASURE_AGAIN = "Measure again",
+	MEASURE_NEVER = "Finds what each setting costs on this computer, so Smart mode lowers the right ones first. About 6 minutes, standing still outdoors.",
+	MEASURED_AT = "Measured %s.",
+	MEASURE_CONFIRM = "Measure this machine?",
+	MEASURE_CONFIRM_SUB = "The window closes and settings change one at a time for about 6 minutes. Stand still outdoors with a wide view: in a busy city your processor sets the limit and no setting shows its cost. Everything is put back at the end.",
+	REPORT_TITLE = "Forever Smart Graphics · Report",
+	REPORT_HINT = "Press Ctrl+C (Cmd+C on a Mac) to copy, then paste it into your bug report",
 	LAG_TIP = "Smart mode lowers settings here ahead of time, before the frame rate drops.",
 	NO_LAGGED = "Nothing yet. Play a while with Smart mode on.",
 	FORGET = "Forget",
@@ -894,6 +918,26 @@ function UI.DialogShown() return dialog and dialog:IsShown() end
 -- Yes / Cancel confirm for a destructive action.
 function UI.Confirm(window, text, sub, label, fn) UI.Dialog():Open(window, { text = text, sub = sub, buttons = { label, L.CANCEL }, on1 = fn }) end
 
+-- Measure this machine asks first (no is cancel, or "Not now" for the offer). Measure() starts it and closes the
+-- window, or returns false and a reason for onRefusal(reason).
+function UI.StartMeasure(window, onRefusal, no)
+	UI.Dialog():Open(window, { text = L.MEASURE_CONFIRM, sub = L.MEASURE_CONFIRM_SUB, buttons = { L.START, no or L.CANCEL }, on1 = function()
+		local ok, reason = ns.Calibrate.Measure()
+		if not ok then return onRefusal(reason and tostring(reason)) end
+		UI.CloseAll()
+		if UI.Calibrate then UI.Calibrate.Update(ns.Calibrate.State()) end
+	end })
+end
+
+-- The first time Smart mode is turned on from the window on a machine never measured, Measure is offered once.
+function UI.OfferMeasure(window, onRefusal)
+	local smart, Smart = ns.db.smart, ns.Smart
+	if smart.measureOffered or not (Smart.Enabled() and ns.Calibrate and ns.Calibrate.Measure) then return end
+	if Smart.MeasuredAt and Smart.MeasuredAt() then return end
+	smart.measureOffered = true
+	UI.StartMeasure(window, onRefusal, L.NOT_NOW)
+end
+
 -- The addon's own tooltip in GameTooltip's art (TooltipDefaultLayout NineSlice, TOOLTIP_DEFAULT_BACKGROUND_COLOR): a
 -- NORMAL_FONT_COLOR title, white lines, then the focused row's button actions as glyph + GREEN_FONT_COLOR text.
 -- GameTooltip is shared with Blizzard's secure buttons, so it is left alone. A line is text or { text, color = { r, g,
@@ -1158,7 +1202,7 @@ end
 
 function UI.ImpactColor(level) return IMPACT_COLORS[level] end
 
--- "FPS impact: High (about 11% per step, measured on your PC)", or without the percent when it is unknown.
+-- "FPS impact: High (about 11% per step, measured on this computer)", or without the percent when it is unknown.
 function UI.ImpactLine(entry)
 	local level, percent, source = UI.ImpactOf(entry)
 	if not level then return end
@@ -1706,13 +1750,11 @@ function UI.AutoName()
 	return string.format(L.AUTO_NAME, n)
 end
 
--- Smart mode's two settings, each a list of { key, name, desc } from the engine: Goal (what it holds: FPS, Balanced,
--- Fidelity; db.smart.goal, per location type db.smart.goals) and Pace (how eagerly it changes: Aggressive, Balanced,
--- Smooth; db.smart.pace, global). Helpers: the list, an entry by key, the chosen one, the dropdown entries (each
--- desc shows on hover), and what is in use where you are.
+-- Smart mode's Goal, a list of { key, name, desc } from the engine (what it holds: Performance, Balanced, Fidelity;
+-- db.smart.goal, per location type db.smart.goals). Helpers: the list, an entry by key, the chosen one, the dropdown
+-- entries (each desc shows on hover), and what is in use where you are.
 local PICKERS = {
 	goal = { list = "GOALS", field = "goal", set = "SetGoal", label = "GOAL", tip = "GOAL_TIP", current = "Goal" },
-	pace = { list = "PACES", field = "pace", set = "SetPace", label = "PACE", tip = "PACE_TIP", current = "Pace" },
 }
 
 function UI.SmartList(kind)
@@ -1732,7 +1774,7 @@ function UI.SmartEntries(kind)
 	return entries
 end
 
--- The goal and pace in use here (the goal can be the location type's own).
+-- The goal in use here (the goal can be the location type's own).
 function UI.SmartInUse(kind)
 	local smart = ns.Smart
 	local get = smart and smart[PICKERS[kind].current]
@@ -1742,16 +1784,13 @@ function UI.SmartInUse(kind)
 	return ok and UI.SmartEntry(kind, key) or UI.SmartChoice(kind)
 end
 
--- "Balanced · Smooth": the goal and pace in use, for the strip, the notices and the Smart page.
+-- The goal in use here, for the strip, the notices and the Smart page.
 function UI.SmartStyle()
-	local goal, pace = UI.SmartInUse("goal"), UI.SmartInUse("pace")
-	local parts = {}
-	if goal then parts[#parts + 1] = goal.name end
-	if pace and pace.name ~= (goal and goal.name) then parts[#parts + 1] = pace.name end
-	return table.concat(parts, " · ")
+	local goal = UI.SmartInUse("goal")
+	return goal and goal.name or ""
 end
 
--- A Goal or Pace row: its dropdown, its desc on a grey line under it, a tooltip listing every choice. picker:Draw(flow,
+-- The Goal row: its dropdown, its desc on a grey line under it, a tooltip listing every choice. picker:Draw(flow,
 -- nodes, enabled) lays it out and adds its focus node when enabled; refresh() redraws the page after a pick.
 function UI.SmartPicker(window, content, kind, refresh)
 	local spec = PICKERS[kind]
@@ -1796,11 +1835,47 @@ function UI.SmartPicker(window, content, kind, refresh)
 	return row
 end
 
--- Smart mode's status as shown: "Pre-adjusted for <area>" when it lowered settings ahead of a place that lagged.
+-- Smart mode's status as shown: Smart's plain words when it has them; else "waiting for you to stand still" while a
+-- raise waits for a calm moment, "Pre-adjusted for <area>" when it lowered settings ahead of a place that lagged.
 function UI.SmartStatus(state)
+	local Smart = ns.Smart
+	if Smart and Smart.StatusText then return Smart.StatusText() end
+	if state.calm then return L.STATUS_CALM end
 	if state.status ~= "pre-adjusted" then return state.status or "off" end
 	local area = state.area
 	return area and area.name and string.format(L.PRE_ADJUSTED, area.name) or L.PRE_ADJUSTED_SHORT
+end
+
+-- What limits fps here (Smart.Bottleneck): the processor or the place's own ceiling; then the busiest addons
+-- (ns.TopAddons) or nil. Nothing when Smart knows nothing.
+function UI.Bottleneck()
+	local Smart = ns.Smart
+	local found = Smart and Smart.Bottleneck and Smart.Bottleneck()
+	if not found then return end
+	local limit = found.cpu and L.LIMIT_CPU or found.ceiling and string.format(L.LIMIT_CEILING, math.floor(found.ceiling + 0.5))
+	if not limit then return end
+	local parts = {}
+	for _, addon in ipairs(ns.TopAddons and ns.TopAddons(3) or {}) do parts[#parts + 1] = string.format(L.ADDON_SHARE, addon.name, math.floor(addon.share + 0.5)) end
+	return limit, #parts > 0 and string.format(L.BUSIEST_ADDONS, table.concat(parts, ", ")) or nil
+end
+
+-- The bottleneck lines under a block: two Descriptions made once (lines = { limit, addons }), laid out when known.
+function UI.BottleneckLines(content)
+	local limit = UI.Description(content, "GameFontHighlight")
+	local addons = UI.Description(content, "GameFontHighlightSmall")
+	limit:Hide()
+	addons:Hide()
+	return { limit, addons }
+end
+
+function UI.DrawBottleneck(flow, lines)
+	local N = UI.N
+	local texts = { UI.Bottleneck() }
+	for i, text in ipairs(texts) do
+		local line = lines[i]
+		line:SetText(text)
+		flow:Add(line, line:GetStringHeight(), i == #texts and N.ROW_GAP or 2, N.LABEL_X)
+	end
 end
 
 -- A location key's label: a type's name, else a specific place's saved name.
@@ -1908,6 +1983,52 @@ function UI.RowCheckbox(row, onClick)
 	row.control = UI.Checkbox(row, onClick)
 	if row.controlX then row.control:SetPoint("LEFT", row, "LEFT", row.controlX, 0) else row.control:SetPoint("LEFT", row, "CENTER", N.CHECK_X, 0) end
 	return row.control
+end
+
+-- A Smart mode checkbox row on the Smart page and Overview: spec { label, tip, hint, isOn, setOn }; the hint (beside
+-- the box, also the tip's title) is for a wording too long for the label column. row.Draw(flow, nodes, enabled) lays
+-- it out and adds its focus node when enabled.
+local function smartCheckRow(window, content, spec, refresh)
+	local label, isOn, hint = spec.label, spec.isOn, spec.hint
+	local row = UI.SettingRow(content, label)
+	row.onClick = function()
+		spec.setOn(not isOn())
+		refresh()
+	end
+	UI.RowCheckbox(row, row.onClick)
+	if hint then
+		UI.RowHint(row, hint, row.control)
+		row.hint:SetWidth(N.ROW_W - N.CENTER - N.CHECK_X - 30 - 8)
+		row.hint:SetWordWrap(false)
+	end
+	local tip = { title = hint or label, lines = { spec.tip }, side = "above" }
+	function row.Draw(flow, nodes, enabled)
+		row.control:Set(isOn())
+		UI.SetRowEnabled(row, enabled)
+		if row.hint then row.hint:SetFontObject(enabled and "GameFontHighlightSmall" or "GameFontDisableSmall") end
+		flow:Add(row, N.ROW_H)
+		if enabled then nodes[#nodes + 1] = UI.Node(window, row, row.onClick, { cursorX = N.LABEL_X - 6, onFocus = UI.RowFocus(row), tipRegion = row.tipAnchor, tip = tip }) end
+	end
+	return row
+end
+
+-- Cap FPS at my target, under Target FPS; nil while Smart has no cap switch.
+function UI.CapRow(window, content, refresh)
+	local Smart = ns.Smart
+	if not (Smart and Smart.SetCap and Smart.Cap) then return end
+	return smartCheckRow(window, content, { label = L.CAP_TARGET, tip = L.CAP_TARGET_TIP, isOn = Smart.Cap, setOn = Smart.SetCap }, refresh)
+end
+
+-- Change settings only when I enter a new area: ticked is the Smooth pace, unticked Balanced (Aggressive, set by
+-- slash, shows unticked); nil while Smart has no pace.
+local SMOOTH, CALM = "smooth", "balanced"
+
+function UI.PaceRow(window, content, refresh)
+	local Smart = ns.Smart
+	if not (Smart and Smart.SetPace) then return end
+	local function isOn() return (Smart.Pace and Smart.Pace() or ns.db.smart.pace) == SMOOTH end
+	local function setOn(on) Smart.SetPace(on and SMOOTH or CALM) end
+	return smartCheckRow(window, content, { label = L.PACE, hint = L.PACE_SMOOTH, tip = L.PACE_SMOOTH_TIP, isOn = isOn, setOn = setOn }, refresh)
 end
 
 function UI.RowSlider(row, min, max, step, onStep, onSet)

@@ -288,6 +288,35 @@ do
 	check("slash: smart with another word prints usage", ns.logs[#ns.logs] == "Usage: /fsg smart [on|off]", ns.logs[#ns.logs])
 end
 
+-- The first target follows the player's frame cap (db.smart.targetChosen unset: a first install). With no cap it stays
+-- 60; a second enable changes nothing; a target the player set first stays; our own cap is not the player's.
+do
+	local S = fresh()
+	ns.db.smart.target = nil
+	store.useMaxFPS, store.maxFPS = "1", 73
+	S.SetEnabled(true)
+	check("first target: a 73 fps cap gives target 73", S.State().target == 73 and ns.db.smart.targetChosen == true, S.State().target)
+	S.SetEnabled(false)
+	store.maxFPS = 100
+	S.SetEnabled(true)
+	check("first target: a second enable changes nothing", S.State().target == 73, S.State().target)
+	S = fresh()
+	ns.db.smart.target = nil
+	S.SetEnabled(true)
+	check("first target: no cap keeps 60", S.State().target == 60 and ns.db.smart.targetChosen == true, S.State().target)
+	S = fresh()
+	store.useMaxFPS, store.maxFPS = "1", 73
+	S.SetTarget(50)
+	S.SetEnabled(true)
+	check("first target: a target set first stays", S.State().target == 50, S.State().target)
+	S = fresh()
+	ns.db.smart.target = nil
+	ns.db.smart.ecoCap = { useMaxFPS = 0, maxFPS = 0 }
+	store.useMaxFPS, store.maxFPS = "1", 45
+	S.SetEnabled(true)
+	check("first target: our own cap is not the player's", S.State().target == 60, S.State().target)
+end
+
 -- Render scale off Smart's 0.05 grid (the client's own snap): no tiny rungs, and the same value is not rewritten.
 do
 	local grid = copy(PROFILE)
@@ -329,6 +358,58 @@ do
 	lowest = 1
 	for _, r in ipairs(S.Ladder()) do if r.cvar == "RenderScale" then lowest = math.min(lowest, r.to) end end
 	check("ladder: down to the user's floor", near(lowest, 0.6), lowest)
+end
+
+-- This machine measured: lighting gains 12% a step, SSAO nothing. Lighting is cut before SSAO, and SSAO stays on the
+-- ladder, last, so it is still cut once everything above it is down; the first render scale steps keep their place at the front; a free knob that costs here moves to the cost track; ResetLearning
+-- restores the order.
+do
+	local function ladderText(S)
+		local names = {}
+		for i, r in ipairs(S.Ladder()) do names[i] = r.cvar:gsub("graphics", "") .. " " .. ("%g>%g"):format(r.from, r.to) end
+		return table.concat(names, ", ")
+	end
+	local S = fresh()
+	local before = ladderText(S)
+	check("measure: a lever is stored, negative as 0", S.Measure("graphicsLightMode", 12) and S.Measure("graphicsSSAO", -3) and ns.db.smart.gains.graphicsSSAO.ema == 0 and ns.db.smart.gains.graphicsLightMode.n == 8)
+	check("measure: a heavy or unknown setting is refused", S.Measure("textureFilteringMode", 5) == false and S.Measure("weatherDensity", 5) == false and S.Measure("nope", 5) == false)
+	local m = S.Measured()
+	check("measure: Measured and MeasuredAt", m.graphicsLightMode and m.graphicsLightMode.gain == 12 and m.graphicsLightMode.t == time() and m.graphicsSSAO and m.RenderScale == nil and S.MeasuredAt() == time())
+	local rungs, light, ssao = S.Ladder(), nil, nil
+	for i, r in ipairs(rungs) do
+		if r.cvar == "graphicsLightMode" then light = light or i end
+		if r.cvar == "graphicsSSAO" then ssao = i end
+	end
+	check("measure: lighting on the ladder, SSAO last", light and ssao == #rungs and rungs[ssao - 1].cvar == "graphicsSSAO" and light < ssao - 1, ladderText(S))
+	check("measure: the first render scale steps stay in front", rungs[1].cvar == "RenderScale" and near(rungs[2].to, 0.9) and rungs[3].cvar ~= "RenderScale", ladderText(S))
+	seeCeiling(74.5)
+	start(S, 60)
+	run(3600, function(st) return 34 * 1.12 ^ (2 - st.graphicsLightMode) * 1.07 ^ ((1 - st.RenderScale) / 0.05) * (st.shadowSoft >= 1 and 1 or 1.12) end)
+	local lightAt, ssaoCut
+	for i, w in ipairs(decisions()) do
+		if w[1] == "graphicsLightMode" and w[2] < w[5] then lightAt = lightAt or i end
+		if w[1] == "graphicsSSAO" and w[2] < 3 then ssaoCut = true end
+	end
+	check("measure: under load lighting is cut and SSAO not yet", lightAt and not ssaoCut, lightAt)
+	local H = fresh()
+	H.Measure("graphicsLightMode", 12)
+	H.Measure("graphicsSSAO", 0)
+	local all, lightAt0, ssaoAt = H.Ladder(), nil, nil
+	start(H, 60)
+	run(7200, function(st)
+		local down, others = 0, 0
+		for _, r in ipairs(all) do if st[r.cvar] <= r.to + 1e-6 then down, others = down + 1, others + (r.cvar == "graphicsSSAO" and 0 or 1) end end
+		if st.graphicsLightMode < 2 then lightAt0 = lightAt0 or T end
+		if st.graphicsSSAO < 3 then ssaoAt = ssaoAt or { T, others } end
+		return 20 * 1.05 ^ down
+	end)
+	check("measure: at 0% SSAO is still cut, after every rung above it", lightAt0 and ssaoAt and lightAt0 < ssaoAt[1] and ssaoAt[2] == #all - 2, ssaoAt and ssaoAt[2])
+	S.Measure("graphicsViewDistance", 5)
+	local moved = false
+	for _, r in ipairs(S.Ladder()) do if r.cvar == "graphicsViewDistance" then moved = true end end
+	check("measure: a free knob that costs 3% or more here is on the cost track", moved)
+	S.ResetLearning()
+	check("measure: ResetLearning restores the order", ladderText(S) == before and next(S.Measured()) == nil and S.MeasuredAt() == nil, ladderText(S))
 end
 
 -- 1. Ceiling 74.5, target 75: goal about 72; 30 min flat -> at most one batch at the start, then nothing.
@@ -505,7 +586,8 @@ do
 	check("learn: the reverted probe fed its cost (fps came back)", sg and sg.n >= 1 and sg.ema > 0.5, sg and (sg.n .. "/" .. sg.ema))
 end
 
--- 5. Walk A -> B -> A: one batch per entry, no decisions while stable, identical values on each return.
+-- 5. Walk A -> B -> A: the first entries write a batch each. A return within 10 minutes writes only its cuts (B, the
+-- heavy one, the same values each time); the light A gets its detail back through the normal raises during the stay.
 do
 	local S = fresh()
 	seeCeiling(74.5)
@@ -523,21 +605,20 @@ do
 		for _, e in ipairs(LIST) do out[#out + 1] = tostring(store[e.cvar]) end
 		return table.concat(out, ",")
 	end
-	local seen, quiet, batches = {}, true, {}
+	local seen, stays, batches, sameB = {}, {}, {}, true
 	for i = 1, 4 do
 		local map = i % 2 == 1 and "map:1" or "map:2"
 		local from = #ns.writes
 		go(map, "city", map == "map:1" and "A" or "B")
 		local entered = #ns.writes
 		run(300, model)
-		if #ns.writes ~= entered then quiet = false end
-		batches[#batches + 1] = entered - from
+		batches[i], stays[i] = entered - from, #ns.writes - entered
 		local snap = snapshot()
-		if seen[map] and seen[map] ~= snap then quiet = false end
+		if map == "map:2" and seen[map] and seen[map] ~= snap then sameB = false end
 		seen[map] = snap
 	end
-	check("walk: a batch on each entry, then nothing while stable", quiet and batches[1] > 0 and batches[1] == batches[3] and batches[2] == batches[4], table.concat(batches, ","))
-	check("walk: identical values on each return", seen["map:1"] ~= seen["map:2"])
+	check("walk: the first entries write a batch; a return to A within 10 minutes writes no raise", batches[1] > 0 and batches[2] > 0 and batches[3] == 0 and batches[4] > 0, table.concat(batches, ","))
+	check("walk: A raises through the normal path, B holds, the same values on each return", stays[3] > 0 and stays[2] == 0 and stays[4] == 0 and sameB, table.concat(stays, ","))
 	local a, b = ns.db.smart.areas["map:1"], ns.db.smart.areas["map:2"]
 	check("walk: each zone keeps its own position", a and b and b.pos > a.pos, a and b and (tostring(a.pos) .. "/" .. tostring(b.pos)))
 
@@ -552,7 +633,8 @@ do
 	check("subzones: same zone", S.State().area.key == "map:2")
 end
 
--- Fights here run under the lowering line: no raises between pulls; a raise not yet judged goes back at the pull.
+-- Fights here run under the lowering line: no raises between pulls. A probe not yet judged is suspended by a pull:
+-- nothing written or held in the fight, then judged after it (a raise kept or reverted once, a drop judged too).
 do
 	local S = fresh()
 	seeCeiling(74.5)
@@ -565,10 +647,369 @@ do
 	start(S, 70)
 	local stop = T + 600
 	while S.State().status ~= "raising (testing)" and T < stop do run(1, 74.5) end
+	local testing = S.State().status == "raising (testing)"
+	local function fightFor(seconds, fps)
+		ns.InCombat = function() return true end
+		ns.Fire("FSG_COMBAT_START")
+		run(seconds, fps)
+		ns.InCombat = function() return false end
+		ns.Fire("FSG_COMBAT_END")
+	end
+	local n = #ns.writes
+	fightFor(40, 74.5)
+	local quiet = #ns.writes == n and #ns.held == 0
+	local stop = T + 60
+	repeat run(1, 74.5) until (S.State().status ~= "warming" and S.State().status ~= "raising (testing)") or T >= stop
+	check("fights: a raise being tested writes nothing at the pull or in the fight", testing and quiet, #ns.held)
+	check("fights: then it is judged once after the fight", S.State().status ~= "raising (testing)" and uniqueTimes(decisions(n)) <= 1, uniqueTimes(decisions(n)))
+	S = fresh(MACHINE)
+	seeCeiling(74.5)
+	start(S, 75)
+	run(600, owner(100))
+	ns.db.smart.areas["map:3"] = { locKey = "city", cpu = time() }
+	go("map:3", "city", "C")
+	stop = T + 60
+	repeat run(1, 50) until store.graphicsViewDistance < 9 or T >= stop
+	local dropped = store.graphicsViewDistance < 9
+	n = #ns.writes
+	fightFor(40, 50)
+	quiet = #ns.writes == n and #ns.held == 0
+	run(60, 50)
+	local a = ns.db.smart.areas["map:3"]
+	check("fights: a drop being tested is judged after the fight, not left down", dropped and quiet and a.freeFree and store.graphicsViewDistance == 9, store.graphicsViewDistance)
+end
+
+-- Fight memory: two runs of the same instance through a loading screen, fights at 70% of the calm fps on a GPU-bound
+-- model. The first slow fight sets the zone's fight position; one batch after it; run 2's fights hold the line; nothing
+-- is written or held during a fight. A light instance (fights at the target) never gets a fight position.
+local function enterThroughLoading(map, key, name)
+	ns.Fire("PLAYER_LEAVING_WORLD")
+	mapKey, locKey, zone, subzone = map, key, name, ""
+	ns.Fire("FSG_LOCATION", { key = locKey, overrideKey = mapKey, name = zone }, nil, true)
+	ns.Fire("PLAYER_ENTERING_WORLD")
+end
+local function fightRun(seconds, fps)
+	local n, held, from = #ns.writes, #ns.held, T
 	ns.InCombat = function() return true end
 	ns.Fire("FSG_COMBAT_START")
-	check("fights: a raise not yet judged goes back at the pull", #ns.held > 0 and ns.held[1][2] == PROFILE[ns.held[1][1]], #ns.held)
+	local sum, k = 0, 0
+	run(seconds, function(st)
+		local f = fps(st)
+		if T - from > 5 then sum, k = sum + f, k + 1 end
+		return f
+	end)
 	ns.InCombat = function() return false end
+	ns.Fire("FSG_COMBAT_END")
+	return sum / k, #ns.writes == n and #ns.held == held
+end
+do
+	local function calmFps(st) return 70 * 1.07 ^ ((1 - st.RenderScale) / 0.05) * (st.shadowSoft >= 1 and 1 or 1.12) end
+	local function fightFps(st) return calmFps(st) * 0.7 end
+	local S = fresh(MAX)
+	start(S, 60)
+	run(60, calmFps)
+	local quiet, runs = true, {}
+	for r = 1, 2 do
+		enterThroughLoading("instance:7", "party", "Deep Hold")
+		local worst = math.huge
+		for _ = 1, 3 do
+			run(60, calmFps)
+			local f, still = fightRun(40, fightFps)
+			worst, quiet = math.min(worst, f), quiet and still
+		end
+		run(60, calmFps)
+		runs[r] = worst
+		go("map:1", "city", "Stormwind City")
+		run(120, calmFps)
+	end
+	local a = ns.db.smart.areas["instance:7"]
+	check("fight memory: run 1 fights were slow, the zone keeps a fight position", runs[1] < 60 * 0.93 and a and tonumber(a.fightPos) and a.fightPos > 0, runs[1])
+	check("fight memory: run 2 fights hold the target line", runs[2] >= 60 * 0.93, runs[2])
+	check("fight memory: nothing written or held during a fight", quiet)
+	local list = S.Areas()
+	local entry
+	for _, e in ipairs(list) do if e.key == "instance:7" then entry = e end end
+	check("fight memory: Areas gives the fights' median fps", entry and entry.fightFps and entry.fightFps > 30 and entry.fightFps < 70, entry and entry.fightFps)
+	S.ResetLearning("party")
+	check("fight memory: ResetLearning clears it", a.fightPos == nil)
+	S = fresh()
+	start(S, 60)
+	enterThroughLoading("instance:8", "party", "Light Hold")
+	for _ = 1, 3 do
+		run(60, 75)
+		fightRun(40, function() return 66 end)
+	end
+	check("fight memory: a light instance never gets a fight position", ns.db.smart.areas["instance:8"].fightPos == nil)
+	-- A fight that holds even without the last rung's gain gives that rung back; one that would not keeps it.
+	local h = ns.db.smart.areas["instance:8"]
+	h.fightPos, h.fightAt = 1, time()
+	fightRun(40, function() return 66 end)
+	local kept = h.fightPos == 1
+	fightRun(40, function() return 75 end)
+	check("fight memory: an easy fight gives one rung back, a close one does not", kept and h.fightPos == 0, h.fightPos)
+	-- A fight position older than a day is forgotten.
+	ns.db.smart.areas["instance:8"].fightPos, ns.db.smart.areas["instance:8"].fightAt = 3, time() - 2 * 86400
+	local n = #ns.writes
+	run(30, 75)
+	check("fight memory: a day-old fight position is forgotten", #decisions(n) == 0, #decisions(n))
+end
+
+-- Fight memory checks its cut: a slow fight deepens at most 2 rungs. In a raid whose fights do not answer to graphics
+-- (the processor), the next 2 fights are no faster: the cut goes back after the 3rd fight and only CPU rungs deepen
+-- there for a day. A GPU-bound instance keeps deepening.
+do
+	local S = fresh(MAX)
+	start(S, 60)
+	enterThroughLoading("instance:9", "raid", "Iron Hall")
+	run(60, 75)
+	local after = {}
+	for i = 1, 3 do
+		fightRun(30, function() return 40 end)
+		run(60, 75)
+		after[i] = store.RenderScale
+	end
+	local a = ns.db.smart.areas["instance:9"]
+	check("fight check: a CPU-bound raid's first fight deepens 2 rungs at most", after[1] < 1 and after[1] >= 0.9 - 1e-6, after[1])
+	check("fight check: after 3 fights the picture between pulls is back, no render scale cut held", near(after[3], 1) and type(a.fightCpu) == "number" and not (tonumber(a.fightPos) and a.fightPos > 0), ("%s %s"):format(after[3], tostring(a.fightPos)))
+	local function calmFps(st) return 70 * 1.07 ^ ((1 - st.RenderScale) / 0.05) * (st.shadowSoft >= 1 and 1 or 1.12) end
+	S = fresh(MAX)
+	start(S, 60)
+	enterThroughLoading("instance:10", "party", "Deep Hold")
+	run(60, calmFps)
+	local steps = {}
+	for i = 1, 3 do
+		fightRun(30, function(st) return calmFps(st) * 0.7 end)
+		steps[i] = ns.db.smart.areas["instance:10"].fightPos
+		run(60, calmFps)
+	end
+	a = ns.db.smart.areas["instance:10"]
+	check("fight check: a GPU-bound instance deepens 2 rungs and keeps them", steps[1] == 2 and steps[3] == 2 and a.fightCpu == nil and store.RenderScale < 1, table.concat(steps, ","))
+	-- Cheap rungs (render scale at its floor, soft shadows off) that each truly gain 2%: two of them help by 4%, over
+	-- half their estimated gain, so the fight position stays.
+	local cheap = copy(MAX)
+	cheap.RenderScale, cheap.shadowSoft = 0.75, 0
+	S = fresh(cheap)
+	start(S, 60)
+	enterThroughLoading("instance:12", "party", "Low Hold")
+	local all = S.Ladder()
+	local function down(st)
+		local k = 0
+		for _, r in ipairs(all) do if st[r.cvar] <= r.to + 1e-6 then k = k + 1 end end
+		return k
+	end
+	run(60, 75)
+	for _ = 1, 3 do
+		fightRun(30, function(st) return 44 * 1.02 ^ down(st) end)
+		run(60, 75)
+	end
+	a = ns.db.smart.areas["instance:12"]
+	check("fight check: cheap rungs that help by half their estimate keep the fight position", a.fightCpu == nil and tonumber(a.fightPos) and a.fightPos >= 2, tostring(a.fightPos))
+end
+
+-- Boss fights apart from trash: a heavy boss does not deepen the trash fights; after a wipe the boss position is in
+-- place before the next pull; a kill gives those rungs back after the fight.
+do
+	local function calmFps(st) return 70 * 1.07 ^ ((1 - st.RenderScale) / 0.05) end
+	local function bossFight(success)
+		ns.InCombat = function() return true end
+		ns.Fire("FSG_COMBAT_START")
+		ns.Fire("ENCOUNTER_START", 101, "Warden", 14, 5)
+		run(40, function(st) return calmFps(st) * 0.6 end)
+		ns.Fire("ENCOUNTER_END", 101, "Warden", 14, 5, success)
+		ns.InCombat = function() return false end
+		ns.Fire("FSG_COMBAT_END")
+	end
+	local S = fresh(MAX)
+	start(S, 60)
+	enterThroughLoading("instance:11", "party", "Iron Hall")
+	run(60, calmFps)
+	fightRun(30, function(st) return calmFps(st) * 0.95 end)
+	run(60, calmFps)
+	bossFight(0)
+	local a = ns.db.smart.areas["instance:11"]
+	check("boss: a heavy boss does not deepen the trash fights", tonumber(a.bossPos) and a.bossPos > 0 and a.fightPos == nil and #a.bossFights == 1, tostring(a.bossPos))
+	run(60, calmFps)
+	local wiped = store.RenderScale
+	check("boss: after a wipe the boss position is in place before the next pull", wiped < 1, wiped)
+	bossFight(1)
+	run(60, calmFps)
+	check("boss: a kill gives the boss rungs back", near(store.RenderScale, 1) and a.fightPos == nil, store.RenderScale)
+	fightRun(30, function(st) return calmFps(st) * 0.95 end)
+	run(60, calmFps)
+	check("boss: trash after the kill stays at the trash position", near(store.RenderScale, 1), store.RenderScale)
+end
+
+-- Frame times: nothing under 60 s; a trace at 50 fps with one 80 ms frame in every 48 gives a 1% low of 12 and about 59
+-- frames over 50 ms a minute; a steady 60 fps none. A kept free batch that doubles the slow frames is taken back.
+do
+	local S = fresh(MAX)
+	seeCeiling(74.5)
+	start(S, 75)
+	local count = 0
+	local function hitchy()
+		count = count + 1
+		return count % 48 == 0 and 12.5 or 50
+	end
+	run(40, hitchy)
+	local early = S.State()
+	check("frame times: nothing with under 60 s", early.low1 == nil and early.hitches == nil)
+	run(300, hitchy)
+	local st = S.State()
+	check("frame times: 1% low of the trace", st.low1 == 12, st.low1)
+	check("frame times: frames over 50 ms per minute", st.hitches and st.hitches > 55 and st.hitches < 62, st.hitches)
+	local area
+	for _, e in ipairs(S.Areas()) do if e.key == "map:1" then area = e end end
+	check("frame times: the zone's slow frames per minute", area and area.hitches and area.hitches > 55 and area.hitches < 62, area and area.hitches)
+	S = fresh(MAX)
+	seeCeiling(74.5)
+	start(S, 75)
+	run(400, 60)
+	st = S.State()
+	check("frame times: a steady 60 fps", st.low1 and st.low1 >= 59 and st.low1 <= 60 and st.hitches == 0, st.low1)
+	-- A free batch kept on fps, but slow frames go from 2 to 6 a minute: taken back, and the zone marks it as costly.
+	S = fresh(MACHINE)
+	seeCeiling(74.5)
+	start(S, 70)
+	count = 0
+	local raised = false
+	run(600, function(st)
+		count = count + 1
+		if st.graphicsViewDistance == 9 then raised = true end
+		local every = st.graphicsViewDistance == 9 and 745 or 2235
+		return count % every == 0 and 15 or 74.5
+	end)
+	local a = ns.db.smart.areas["map:1"]
+	check("stutter veto: a free batch that triples the slow frames is taken back", raised and store.graphicsViewDistance == 5 and type(a.freeCost) == "number", store.graphicsViewDistance)
+	-- The same stutter before and after: kept.
+	S = fresh(MACHINE)
+	seeCeiling(74.5)
+	start(S, 70)
+	count = 0
+	run(600, function()
+		count = count + 1
+		return count % 745 == 0 and 15 or 74.5
+	end)
+	check("stutter veto: the same stutter as before keeps it", store.graphicsViewDistance == 9 and ns.db.smart.areas["map:1"].freeCost == nil)
+end
+
+-- Raises wait for a calm moment: with headroom while moving, no raise for 3 minutes, then one; standing still as
+-- before. A zone entry without a loading screen writes its cuts at once and its raises once the player stands still;
+-- behind a loading screen nothing waits. Cuts never wait.
+do
+	local function ups(from)
+		local out = {}
+		for _, w in ipairs(decisions(from)) do if w[2] > w[5] then out[#out + 1] = w end end
+		return out
+	end
+	local S = fresh()
+	seeCeiling(74.5)
+	start(S, 70)
+	speed = 7
+	run(170, 74.5)
+	local waited = #ups() == 0 and S.State().calm == true
+	run(40, 74.5)
+	check("calm: moving with headroom, no raise for 3 minutes, then one", waited and #ups() >= 1, #ups())
+	check("calm: no longer waiting once it went", S.State().calm == false)
+	S = fresh()
+	seeCeiling(74.5)
+	start(S, 70)
+	run(40, 74.5)
+	check("calm: standing still it raises as before", #ups() >= 1 and S.State().calm == false)
+	-- Cuts never wait.
+	S = fresh()
+	seeCeiling(74.5)
+	start(S, 75)
+	speed = 7
+	run(30, gpu(40))
+	check("calm: a cut goes while moving", #decisions() >= 1 and decisions()[1][2] < decisions()[1][5])
+	-- Walking from a zone at position 3 into one at the profile: cuts none, raises wait until standing still.
+	S = fresh()
+	speed = 0
+	ns.db.smart.areas["map:1"] = { locKey = "city", pos = 3, posAt = time() }
+	ns.db.smart.areas["map:2"] = { locKey = "city", pos = 0, posAt = time() }
+	start(S, 60)
+	run(20, 60)
+	local low = store.shadowSoft == 0 and near(store.RenderScale, 0.9)
+	speed = 7
+	local n = #ns.writes
+	go("map:2", "city", "B")
+	run(20, 60)
+	local quiet = #ns.writes == n and S.State().calm == true
+	S.SaveAsProfile("city", "Walk")
+	local saved = ns.created[#ns.created].values
+	check("calm: a profile saved meanwhile holds the zone's values", saved.shadowSoft == 1 and near(saved.RenderScale, 1.0), saved.RenderScale)
+	speed = 0
+	run(10, 60)
+	check("calm: a zone entry's raises wait while moving, then land standing still", low and quiet and store.shadowSoft == 1 and near(store.RenderScale, 1.0), store.RenderScale)
+	-- Behind a loading screen nothing waits.
+	speed = 7
+	go("map:1", "city", "A")
+	run(10, 60)
+	n = #ns.writes
+	enterThroughLoading("map:2", "city", "B")
+	check("calm: behind a loading screen the raises go at once", #ns.writes > n and store.shadowSoft == 1 and near(store.RenderScale, 1.0), store.RenderScale)
+	speed = 0
+end
+
+-- The game's Raid and Battleground graphics set in use (Engine's Apply.RaidSet, stubbed here): the ladder is render
+-- scale and resample only, nothing else is written under load, no zone limit is learned; State says so.
+do
+	local S = fresh()
+	local on = true
+	ns.Apply.RaidSet = function() return on end
+	ns.Fire("FSG_RAIDSET", true)
+	local only = #S.Ladder() > 0
+	for _, r in ipairs(S.Ladder()) do if r.cvar ~= "RenderScale" and r.cvar ~= "ResampleQuality" then only = false end end
+	check("raid set: the ladder is render scale and resample only", only)
+	seeCeiling(74.5)
+	start(S, 75)
+	check("raid set: State says so", S.State().raidSet == true)
+	run(1800, gpu(40))
+	local other = false
+	for _, w in ipairs(decisions()) do if w[1] ~= "RenderScale" and w[1] ~= "ResampleQuality" then other = true end end
+	check("raid set: under load only render scale and resample are written", #decisions() >= 1 and not other, #decisions())
+	S = fresh()
+	ns.Apply.RaidSet = function() return true end
+	ns.db.smart.ceiling = { fps = 60, t = time() }
+	start(S, 60)
+	run(1800, 45)
+	check("raid set: no zone limit learned", ns.db.smart.areas["map:1"].ceiling == nil)
+	on = false
+	S = fresh()
+	ns.Apply.RaidSet = function() return on end
+	check("raid set: off, the full ladder and State false", #S.Ladder() == 15 and S.State().raidSet == false, #S.Ladder())
+end
+
+-- A value the game says this machine does not support (Engine's Catalog.Supported, stubbed here) is skipped both ways:
+-- SSAO 2 and 4 refused gives one rung 3 to 1 and no raise to 4; a free knob's unsupported top stays off the free track.
+do
+	local S = fresh()
+	ns.Catalog.Supported = function(cvar, value) return not ((cvar == "graphicsSSAO" and (value == 2 or value == 4)) or (cvar == "graphicsViewDistance" and value == 9)) end
+	ns.Fire("FSG_PROFILES_CHANGED")
+	local ssao = {}
+	for _, r in ipairs(S.Ladder()) do if r.cvar == "graphicsSSAO" then ssao[#ssao + 1] = ("%g>%g"):format(r.from, r.to) end end
+	check("unsupported: skipped on the way down", table.concat(ssao, ",") == "3>1", table.concat(ssao, ","))
+	seeCeiling(74.5)
+	start(S, 60)
+	run(1800, gpu(15))
+	run(3600, 74.5)
+	local bad = false
+	for _, v in ipairs(writesOf("graphicsSSAO")) do if v == 2 or v == 4 then bad = true end end
+	for _, v in ipairs(writesOf("graphicsViewDistance")) do if v == 9 then bad = true end end
+	check("unsupported: never written either way", #writesOf("graphicsSSAO") >= 2 and not bad, table.concat(writesOf("graphicsSSAO"), " "))
+	ns.Catalog.Supported = nil
+end
+
+-- Saved data at logout: subzones under 60 samples that never split go; a zone keeps at most 16, split ones first.
+do
+	local S = fresh()
+	local subs = { short = { n = 10, fps = 50 }, splitShort = { n = 5, fps = 30, split = true }, [""] = { n = 400, fps = 60 } }
+	for i = 1, 20 do subs["seen" .. i] = { n = 60 + i, fps = 60 } end
+	ns.db.smart.areas["map:1"] = { locKey = "city", subs = subs }
+	ns.Fire("PLAYER_LOGOUT")
+	local count = 0
+	for _ in pairs(subs) do count = count + 1 end
+	check("saved data: short subzones go, split ones stay, at most 16", count == 16 and subs.short == nil and subs.splitShort and subs[""] and subs.seen20 and subs.seen6 == nil, count)
 end
 
 -- Large headroom undoes up to 4 rungs in one probe.
@@ -812,7 +1253,7 @@ do
 	start(S, 75)
 	run(1800, owner(100))
 	check("costly raises: render scale climbs above the profile to 0.95", near(store.RenderScale, 0.95), store.RenderScale)
-	check("costly raises: the free knobs at their top", store.graphicsViewDistance == 9 and store.graphicsShadowQuality == 5 and store.graphicsEnvironmentDetail == 9 and store.graphicsGroundClutter == 9 and store.graphicsLiquidDetail == 3)
+	check("costly raises: the free knobs at their top, liquid detail at the profile", store.graphicsViewDistance == 9 and store.graphicsShadowQuality == 5 and store.graphicsEnvironmentDetail == 9 and store.graphicsGroundClutter == 9 and store.graphicsLiquidDetail == 2 and #writesOf("graphicsLiquidDetail") == 0)
 	check("costly raises: the ceiling confirmed by a kept render scale probe", ns.db.smart.ceiling and ns.db.smart.ceiling.confirmed and near(S.State().goal, 74.5 * 0.97, 0.3))
 	local raises = {}
 	for _, w in ipairs(decisions()) do if w[2] > w[5] then raises[#raises + 1] = w end end
@@ -831,6 +1272,26 @@ do
 		if used > 6 then budget = false end
 	end
 	check("budget: raises and probes at most 6 per 10 min (a batch with a stutter counts 2)", budget)
+end
+do
+	-- Render scale climbs two rungs per write once a raise held with no loss: 75% to 100% with headroom all the way
+	-- in at most 4 writes, never past the maximum. A failed double goes back to the last kept value in one write and
+	-- the rung between is tried alone (owner(100): 1.0 costs, 0.95 holds).
+	local S = fresh(MACHINE)
+	seeCeiling(74.5)
+	start(S, 75)
+	run(3600, 74.5)
+	local rs = writesOf("RenderScale")
+	local over = false
+	for _, v in ipairs(rs) do if v > 1 + 1e-6 then over = true end end
+	check("scale steps: 75% to 100% with headroom in at most 4 render scale writes", near(store.RenderScale, 1) and #rs <= 4 and not over, table.concat(rs, " "))
+	S = fresh(MACHINE)
+	seeCeiling(74.5)
+	start(S, 75)
+	run(1800, owner(100))
+	rs = writesOf("RenderScale")
+	local path = table.concat(rs, " ")
+	check("scale steps: a failed double back in one write, then the rung between alone", near(store.RenderScale, 0.95) and #rs == 5 and near(rs[3], 1) and near(rs[4], 0.9) and near(rs[5], 0.95), path)
 end
 do
 	-- 4. The budget never holds a cut back: 10 min into the climb (budget spent), a heavy load cuts at once; a cut
@@ -865,8 +1326,8 @@ do
 	local n = #ns.writes
 	local start = copy(store)
 	run(60, owner(58))
-	-- 2. Sustained heavy load (raw 58): the free track drops (one batch) before anything below the profile, gains
-	-- nothing, and goes back up.
+	-- 2. Sustained heavy load (raw 58) on a GPU-bound scene: the free track stays up until the cost track is at its
+	-- floor, then drops (one batch), gains nothing, and goes back up.
 	run(900, owner(58))
 	local cuts = decisions(n)
 	local rungs = S.Ladder()
@@ -875,16 +1336,70 @@ do
 		if ZERO[w[1]] and not firstFree then
 			firstFree = i
 			local _, k = prefix(rungs, v)
-			atFloor = k == 0
+			atFloor = k == #rungs
 		end
 		v[w[1]] = w[2]
 	end
-	check("free track: Smart's own free batch goes before the profile is cut", firstFree and atFloor, firstFree)
+	check("free track: on a GPU-bound scene Smart's own free batch comes down only at the floor", firstFree and atFloor, firstFree)
 	local freeTimes = {}
 	for _, w in ipairs(cuts) do if ZERO[w[1]] then freeTimes[w[4]] = (freeTimes[w[4]] or 0) + 1 end end
 	local batches = 0
 	for _ in pairs(freeTimes) do batches = batches + 1 end
 	check("free track: dropped in one batch, judged, and back up (it gained nothing)", batches == 2 and store.graphicsViewDistance == 9 and type(ns.db.smart.areas["map:1"].freeFree) == "number", batches)
+end
+do
+	-- A GPU-bound heavy zone (fps follows render scale, not the free knobs) with the free track up: no free-track write,
+	-- the first cut within 15 s of the warm-up. A CPU-bound zone: the free batch still comes down first.
+	local S = fresh(MACHINE)
+	seeCeiling(74.5)
+	start(S, 75)
+	run(600, owner(100))
+	local up = store.graphicsViewDistance == 9
+	local n, t0 = #ns.writes, T
+	go("map:2", "city", "B")
+	run(300, owner(62))
+	local zero, first = false, nil
+	for _, w in ipairs(decisions(n)) do
+		if ZERO[w[1]] then zero = true end
+		first = first or w
+	end
+	check("free track: a GPU-bound heavy zone writes no free-track knob", up and not zero and store.graphicsViewDistance == 9)
+	check("free track: and cuts within 15 s of the warm-up", first and first[4] - t0 <= 5 + 15 and first[2] < first[5], first and (first[4] - t0))
+	ns.db.smart.areas["map:3"] = { locKey = "city", cpu = time() }
+	n = #ns.writes
+	go("map:3", "city", "C")
+	run(60, 50)
+	first = decisions(n)[1]
+	check("free track: a CPU-bound zone drops the free batch first", first and ZERO[first[1]] and first[2] < first[5], first and first[1])
+end
+do
+	-- Liquid detail left raised by an older version, the zone saved with the free track up: one write back to the
+	-- profile with the location batch, no error, no liquid write after it.
+	local S = fresh(MACHINE)
+	seeCeiling(74.5)
+	store.graphicsLiquidDetail = 3
+	ns.db.smart.areas["map:1"] = { locKey = "city", pos = 0, free = true, posAt = time() }
+	local ok, err = pcall(start, S, 75)
+	local n = #writesOf("graphicsLiquidDetail")
+	ok = ok and pcall(run, 600, owner(100))
+	check("liquid: a zone saved with it raised goes back to the profile once, no error", ok and n <= 1 and #writesOf("graphicsLiquidDetail") == n and store.graphicsLiquidDetail == 2, err or #writesOf("graphicsLiquidDetail"))
+end
+do
+	-- An unknown heavy instance far short of the target: after the first batch the next ones follow once the last cut
+	-- is judged on its 8 seconds (about 11 s, not the full 10-second window's 13); the first decision no earlier.
+	local S = fresh()
+	seeCeiling(74.5)
+	start(S, 75)
+	run(60, 74.5)
+	local n, t0 = #ns.writes, T
+	go("instance:9", "party", "Deep Hold")
+	run(120, function(st) return 30 + (1 - st.shadowSoft) * 2 + (1 - st.RenderScale) * 20 end)
+	local times, seen = {}, {}
+	for _, w in ipairs(decisions(n)) do if not seen[w[4]] then seen[w[4]], times[#times + 1] = true, w[4] end end
+	local widest = 0
+	for i = 2, math.min(#times, 4) do widest = math.max(widest, times[i] - times[i - 1]) end
+	check("far short: the first decision no earlier than a full window after entry", times[1] and times[1] - t0 >= 12, times[1] and times[1] - t0)
+	check("far short: the next batches follow once the last cut is judged (about 11 s)", #times >= 4 and widest <= 11.5, widest)
 end
 do
 	-- 3. Far short in a new zone (raw 62): one batch covers the gap; settled within 2 decisions.
@@ -1021,7 +1536,234 @@ do
 	check("slash: floor says minimum", ns.logs[#ns.logs] == "Render scale minimum 75%", ns.logs[#ns.logs])
 end
 
--- Eco: the frame cap at the target (the player's own cap saved once, written back once), never above the profile.
+-- A zone's remembered position counts rungs into the ladder it was taken in: once the order changes (a measurement, the
+-- zone's CPU flag), the zone starts again from the profile instead of reading the old count as other settings.
+do
+	local function heavyThenAway(S)
+		local all = S.Ladder()
+		start(S, 60)
+		run(900, function(st)
+			local down = 0
+			for _, r in ipairs(all) do if st[r.cvar] <= r.to + 1e-6 then down = down + 1 end end
+			return 40 * 1.06 ^ down
+		end)
+		local pos = ns.db.smart.areas["map:1"].pos
+		go("map:2", "city", "Old Town")
+		run(300, 90)
+		return pos
+	end
+	local S = fresh()
+	local pos = heavyThenAway(S)
+	S.Measure("graphicsSSAO", 30)
+	S.Measure("graphicsLightMode", 0)
+	go("map:1", "city", "Stormwind City")
+	check("order: a measurement that reorders the ladder clears the zone's position", pos >= 4 and store.graphicsSSAO == 3 and store.graphicsLightMode == PROFILE.graphicsLightMode and (ns.db.smart.areas["map:1"].pos or 0) <= 0, ("%s ssao %s light %s"):format(pos, store.graphicsSSAO, store.graphicsLightMode))
+	S = fresh()
+	pos = heavyThenAway(S)
+	ns.db.smart.areas["map:1"].cpu = time()
+	go("map:1", "city", "Stormwind City")
+	check("order: the zone's CPU flag flipping clears its position", pos >= 4 and store.graphicsSpellDensity == PROFILE.graphicsSpellDensity and store.graphicsParticleDensity == PROFILE.graphicsParticleDensity and (ns.db.smart.areas["map:1"].pos or 0) <= 0, ("%s spell %s"):format(pos, store.graphicsSpellDensity))
+	S = fresh()
+	pos = heavyThenAway(S)
+	go("map:1", "city", "Stormwind City")
+	check("order: the same ladder applies the remembered position", ns.db.smart.areas["map:1"].pos == pos and store.RenderScale < 1, pos)
+end
+
+-- Fights are judged against the goal in force: a zone whose own limit (50) is under the target (60), with fights that
+-- hold that limit, still raises between pulls.
+do
+	local S = fresh()
+	start(S, 60)
+	ns.db.smart.areas["map:1"].ceiling = { fps = 50, t = time() }
+	run(600, function(st) return math.min(50, 30 + (1 - st.RenderScale) * 100) end)
+	local cut = store.RenderScale
+	ns.db.smart.areas["map:1"].combatFps = 50
+	run(900, 50)
+	check("fights: judged against the goal, the zone raises again", cut < 1 and store.RenderScale > cut, ("%s -> %s"):format(cut, store.RenderScale))
+end
+
+-- Judging above the noise: windows that swing 7% (a level that moves every 10 s) and settings that cost nothing give no
+-- zone limit and no CPU flag in ten minutes; a real 10% gain per render scale rung is still found and kept.
+do
+	local seed = 11
+	local level, at = 1, -1
+	local function swing()
+		local tick = math.floor(T / 10)
+		if tick ~= at then
+			seed = seed * 16807 % 2147483647
+			level, at = 1 + (seed / 2147483647 - 0.5) * 0.14, tick
+		end
+		return level
+	end
+	local S = fresh()
+	start(S, 60)
+	run(600, function() return 55 * swing() end)
+	local a = ns.db.smart.areas["map:1"]
+	check("noise: costless settings under 7% swings learn no zone limit and no CPU flag", a.ceiling == nil and a.cpu == nil and (a.cpuLow or 0) == 0 and (a.spread or 0) > 0, ("%s %s %s"):format(tostring(a.ceiling and a.ceiling.fps), tostring(a.cpu), tostring(a.spread)))
+	S = fresh()
+	start(S, 60)
+	run(600, function(st) return 48 * 1.10 ^ ((1 - st.RenderScale) / 0.05) * swing() end)
+	a = ns.db.smart.areas["map:1"]
+	check("noise: a real 10% gain per rung is still found", store.RenderScale <= 0.85 + 1e-6 and a.ceiling == nil and a.cpu == nil, store.RenderScale)
+end
+
+-- Bottleneck: the current zone's own limit, with smart mode on or off; nil when nothing is known.
+do
+	local S = fresh()
+	go("map:1", "city", "Stormwind City")
+	check("bottleneck: nil when nothing is known", S.Bottleneck() == nil)
+	ns.db.smart.areas["map:1"] = { locKey = "city", cpu = time() }
+	local b = S.Bottleneck()
+	check("bottleneck: a CPU-bound zone, smart mode off", not S.Enabled() and b and b.cpu == true and b.ceiling == nil)
+	ns.db.smart.areas["map:1"] = { locKey = "city", fightCpu = time(), ceiling = { fps = 47.6, t = time() } }
+	b = S.Bottleneck()
+	check("bottleneck: fights that did not answer, and the zone's own limit", b and b.cpu == true and b.ceiling == 48)
+	ns.db.smart.areas["map:1"] = { locKey = "city", cpu = time() - 2 * 86400 }
+	check("bottleneck: a day-old flag is gone", S.Bottleneck() == nil)
+end
+
+-- Plain status: the player's words for each raw status; the chat line uses them.
+do
+	local S = fresh()
+	check("status text: off", S.StatusText() == "Off")
+	start(S, 60)
+	check("status text: settling in", S.State().status == "warming" and S.StatusText() == "Settling in")
+	run(60, 60)
+	check("status text: steady", S.State().status == "holding" and S.StatusText() == "Steady", S.State().status)
+	ns.InCombat = function() return true end
+	run(2, 60)
+	check("status text: in combat", S.StatusText() == "Paused for the fight")
+	ns.InCombat = function() return false end
+	ns.commands.smart({})
+	check("status text: the chat line uses it", ns.logs[#ns.logs]:find("Smart %(Balanced · Balanced%): Paused for the fight") ~= nil, ns.logs[#ns.logs])
+end
+
+-- Sharper as render scale falls (the Engine unit adds ResampleSharpness to the catalog; stubbed here): each render
+-- scale write brings the sharpness one 0.1 step lower per 10% under the profile's scale, and back at the profile's
+-- scale its own value; never a sharpness write on its own. Smart.Adjust hands Apply the same.
+do
+	byCvar.ResampleSharpness = { cvar = "ResampleSharpness", group = "hidden", kind = "number", min = 0, max = 2, step = 0.1 }
+	local values = copy(PROFILE)
+	values.ResampleSharpness = 1
+	local S = fresh(values)
+	start(S, 60)
+	run(300, function(st) return 40 + (1 - st.RenderScale) * 100 end)
+	local low, sharpAtLow = store.RenderScale, store.ResampleSharpness
+	run(900, 90)
+	local alone, both = 0, 0
+	for i, w in ipairs(ns.writes) do
+		if w[1] == "ResampleSharpness" then
+			if ns.writes[i - 1] and ns.writes[i - 1][1] == "RenderScale" then both = both + 1 else alone = alone + 1 end
+		end
+	end
+	check("sharpness: follows render scale down", low <= 0.85 + 1e-6 and near(sharpAtLow, 1 - math.floor((1 - low) * 10 + 1e-6) * 0.1, 1e-6), ("%s %s"):format(low, sharpAtLow))
+	check("sharpness: back to the profile's value with render scale, never on its own", near(store.RenderScale, 1) and near(store.ResampleSharpness, 1) and both >= 2 and alone == 0, ("%d/%d %s"):format(both, alone, store.ResampleSharpness))
+	local out = S.Adjust("city", { RenderScale = 0.8, ResampleQuality = 3, ResampleSharpness = 1 })
+	check("sharpness: a profile's own scale keeps its own sharpness", near(out.ResampleSharpness, 1))
+	byCvar.ResampleSharpness = nil
+end
+
+-- Zone hopping: two known zones side by side (A 2 rungs down, B at the profile), both holding their fps; the player
+-- crosses every 30 to 90 s, moving. Each crossing writes one batch at most, and nothing after the second round trip.
+-- A raise still waiting when the player leaves is dropped; a confirmed best is not probed for 10 minutes; settings
+-- one render scale rung off the zone's, nothing else differing, are left alone.
+do
+	local S = fresh()
+	start(S, 60)
+	run(30, 62)
+	ns.db.smart.areas["map:1"].pos, ns.db.smart.areas["map:1"].posAt = 2, time()
+	ns.db.smart.areas["map:2"] = { locKey = "city", pos = 0, posAt = time() }
+	speed = 7
+	local stays, perCrossing, at = { 47, 37, 61, 31, 55, 70, 57, 71, 47, 40, 66, 34, 79, 81, 54, 86 }, {}, 1
+	for i, stay in ipairs(stays) do
+		at = 3 - at
+		local n = #ns.writes
+		go("map:" .. at, "city", at == 1 and "Stormwind City" or "Old Town")
+		run(stay, 62)
+		local batches = {}
+		for j = n + 1, #ns.writes do batches[ns.writes[j][4]] = true end
+		local k = 0
+		for _ in pairs(batches) do k = k + 1 end
+		perCrossing[i] = k
+	end
+	speed = 0
+	local function tally(list)
+		local most, after = 0, 0
+		for i, k in ipairs(list) do
+			most = math.max(most, k)
+			if i > 4 then after = after + k end
+		end
+		return most, after
+	end
+	local most, after = tally(perCrossing)
+	check("zone hop: one batch per crossing at most, none after the second round trip", most <= 1 and after == 0, table.concat(perCrossing, ","))
+	-- The player stands still for the second half of each stay: a return within 10 minutes writes no raise half.
+	S = fresh()
+	start(S, 60)
+	run(30, 62)
+	ns.db.smart.areas["map:1"].pos, ns.db.smart.areas["map:1"].posAt = 2, time()
+	ns.db.smart.areas["map:2"] = { locKey = "city", pos = 0, posAt = time() }
+	at = 1
+	for i, stay in ipairs(stays) do
+		at = 3 - at
+		local n = #ns.writes
+		speed = 7
+		go("map:" .. at, "city", at == 1 and "Stormwind City" or "Old Town")
+		run(math.floor(stay / 2), 62)
+		speed = 0
+		run(stay - math.floor(stay / 2), 62)
+		local batches = {}
+		for j = n + 1, #ns.writes do batches[ns.writes[j][4]] = true end
+		local k = 0
+		for _ in pairs(batches) do k = k + 1 end
+		perCrossing[i] = k
+	end
+	most, after = tally(perCrossing)
+	check("zone hop: standing still, one batch per crossing at most, none after the second round trip", most <= 1 and after == 0, table.concat(perCrossing, ","))
+	-- A raise waiting in B is dropped when the player leaves in combat (that entry writes nothing until it ends).
+	S = fresh()
+	start(S, 60)
+	run(30, 62)
+	ns.db.smart.areas["map:1"].pos, ns.db.smart.areas["map:1"].posAt = 2, time()
+	ns.db.smart.areas["map:2"] = { locKey = "city", pos = 0, posAt = time() }
+	go("map:2", "city", "Old Town")
+	go("map:1", "city", "Stormwind City")
+	local inA = store.RenderScale
+	speed = 7
+	go("map:2", "city", "Old Town")
+	run(5, 62)
+	ns.InCombat = function() return true end
+	ns.Fire("FSG_COMBAT_START")
+	go("map:1", "city", "Stormwind City")
+	run(5, 62)
+	ns.InCombat = function() return false end
+	ns.Fire("FSG_COMBAT_END")
+	speed = 0
+	run(60, 62)
+	check("zone hop: a raise still waiting when the player leaves is dropped", inA < 1 and near(store.RenderScale, inA), ("%s %s"):format(inA, store.RenderScale))
+	-- Settings one render scale rung off the entered zone's, nothing else differing: nothing written.
+	S = fresh()
+	start(S, 60)
+	run(30, 62)
+	ns.db.smart.areas["map:2"] = { locKey = "city", pos = 0, posAt = time() }
+	store.RenderScale = 0.95
+	local n = #ns.writes
+	go("map:2", "city", "Old Town")
+	check("zone hop: one render scale rung off and nothing else: no write", #ns.writes == n, #ns.writes - n)
+	-- A confirmed best is not probed again for 10 minutes.
+	S = fresh()
+	seeCeiling(74.5)
+	start(S, 60)
+	run(30, 74.5)
+	local a = ns.db.smart.areas["map:1"]
+	store.RenderScale = 0.9
+	a.pos, a.best, a.bestAt = 2, 2, time()
+	n = #ns.writes
+	run(600, 74.5)
+	check("zone hop: a confirmed best is not probed for 10 minutes", #decisions(n) == 0, #decisions(n))
+end
+
+-- Cap FPS at my target: the frame cap at the target with any goal (the player's own cap saved once, written back once).
 local function capWrites(from)
 	local n = 0
 	for i = (from or 0) + 1, #ns.writes do
@@ -1042,73 +1784,95 @@ end
 do
 	local S = fresh()
 	store.useMaxFPS, store.maxFPS = "1", 73
-	S.SetGoal("eco")
+	check("cap: off by default", S.Cap() == false and ns.db.smart.capAtTarget == nil)
+	local fired = 0
+	ns.On("FSG_SMART", function() fired = fired + 1 end)
+	check("cap: SetCap returns the new state and fires FSG_SMART", S.SetCap(true) == true and S.Cap() and ns.db.smart.capAtTarget == true and fired >= 1)
+	check("cap: nothing written while smart mode is off", store.maxFPS == 73 and ns.db.smart.ecoCap == nil and not S.State().capped)
 	start(S, 60)
 	local saved = ns.db.smart.ecoCap
-	check("eco: caps at the target", tonumber(store.useMaxFPS) == 1 and store.maxFPS == 60 and S.State().style == "Eco · Balanced")
-	check("eco: the player's cap saved (on at 73)", saved and saved.useMaxFPS == 1 and saved.maxFPS == 73)
-	check("eco: the cap is the ceiling, goal = target", S.State().ceiling == 60 and S.State().goal == 60)
+	check("cap: caps at the target", tonumber(store.useMaxFPS) == 1 and store.maxFPS == 60 and S.State().style == "Balanced · Balanced" and S.State().capped == true)
+	check("cap: the player's cap saved (on at 73)", saved and saved.useMaxFPS == 1 and saved.maxFPS == 73)
+	check("cap: the cap is the ceiling, goal = target", S.State().ceiling == 60 and S.State().goal == 60)
 	S.SetTarget(50)
-	check("eco: a target change moves the cap", store.maxFPS == 50 and ns.db.smart.ecoCap.maxFPS == 73)
+	check("cap: a target change moves the cap", store.maxFPS == 50 and ns.db.smart.ecoCap.maxFPS == 73)
 	local n = #ns.writes
-	S.SetGoal("balanced")
-	check("eco: another goal writes the player's cap back", store.maxFPS == 73 and tonumber(store.useMaxFPS) == 1 and ns.db.smart.ecoCap == nil and capWrites(n) == 2, capWrites(n))
 	S.SetGoal("fidelity")
-	check("eco: back once only", capWrites(n) == 2)
+	check("cap: a goal change keeps the cap", store.maxFPS == 50 and capWrites(n) == 0)
+	check("cap: unticked writes the player's cap back", S.SetCap(false) == false and store.maxFPS == 73 and tonumber(store.useMaxFPS) == 1 and ns.db.smart.ecoCap == nil and capWrites(n) == 2 and S.State().capped == false, capWrites(n))
+	S.SetCap(false)
+	S.SetGoal("balanced")
+	check("cap: back once only", capWrites(n) == 2)
+	-- On and off with each goal.
+	local each = true
+	for _, g in ipairs({ "fps", "balanced", "fidelity" }) do
+		S.SetGoal(g)
+		S.SetCap(true)
+		if not (store.maxFPS == 50 and ns.db.smart.ecoCap and ns.db.smart.ecoCap.maxFPS == 73) then each = false end
+		n = #ns.writes
+		S.SetCap(false)
+		if not (store.maxFPS == 73 and ns.db.smart.ecoCap == nil and capWrites(n) == 2) then each = false end
+	end
+	check("cap: on and off with each goal", each)
 	S = fresh()
 	store.useMaxFPS, store.maxFPS = "0", 0
-	S.SetGoal("eco")
+	S.SetCap(true)
 	start(S, 60)
-	check("eco: the player's cap saved (off)", ns.db.smart.ecoCap.useMaxFPS == 0 and ns.db.smart.ecoCap.maxFPS == 0 and store.useMaxFPS == 1)
+	check("cap: the player's cap saved (off)", ns.db.smart.ecoCap.useMaxFPS == 0 and ns.db.smart.ecoCap.maxFPS == 0 and store.useMaxFPS == 1)
 	n = #ns.writes
 	S.SetEnabled(false)
-	check("eco: smart off (and restore, which turns it off) writes it back", store.useMaxFPS == 0 and store.maxFPS == 0 and capWrites(n) == 2)
+	check("cap: smart off (and restore, which turns it off) writes it back", store.useMaxFPS == 0 and store.maxFPS == 0 and capWrites(n) == 2 and S.Cap())
 	S.SetEnabled(false)
-	check("eco: once", capWrites(n) == 2)
-	-- A location goal.
+	check("cap: once", capWrites(n) == 2)
+	S.SetEnabled(true)
+	check("cap: smart on again caps again", store.maxFPS == 60 and tonumber(store.useMaxFPS) == 1)
+	-- The box applies everywhere: a place with another goal keeps the cap.
 	S = fresh()
 	store.useMaxFPS, store.maxFPS = "1", 73
-	S.SetGoal("eco")
-	S.SetLocationGoal("outdoor", "balanced")
+	S.SetCap(true)
+	S.SetLocationGoal("outdoor", "fidelity")
 	start(S, 60)
 	n = #ns.writes
 	go("map:9", "outdoor", "Fields")
-	check("eco: a location whose goal is not Eco writes it back", store.maxFPS == 73 and capWrites(n) == 2)
-	go("map:1", "city", "Town")
-	check("eco: and caps again where Eco applies", store.maxFPS == 60 and ns.db.smart.ecoCap.maxFPS == 73)
-	-- A reload while Eco holds the cap keeps the player's saved cap, not ours; a login where it no longer applies restores.
+	check("cap: a place with another goal keeps the cap", store.maxFPS == 60 and capWrites(n) == 0 and S.Goal() == "fidelity")
+	-- A reload while the cap holds keeps the player's saved cap, not ours; a login with the box off restores.
 	S = reload()
-	check("eco: a reload keeps the player's cap", ns.db.smart.ecoCap and ns.db.smart.ecoCap.maxFPS == 73 and store.maxFPS == 60)
-	ns.db.smart.goal = "balanced"
+	check("cap: a reload keeps the player's cap", ns.db.smart.ecoCap and ns.db.smart.ecoCap.maxFPS == 73 and store.maxFPS == 60)
+	ns.db.smart.capAtTarget = nil
 	n = 0
 	S = reload()
-	check("eco: a login where Eco no longer applies writes it back", store.maxFPS == 73 and ns.db.smart.ecoCap == nil and capWrites() == 2, capWrites())
+	check("cap: a login with the box off writes it back", store.maxFPS == 73 and ns.db.smart.ecoCap == nil and capWrites() == 2, capWrites())
 end
 do
-	-- At the cap with a profile below maximum, over a long run: nothing raised (no up track, no free track, no
-	-- maximum); the cap is not taken for a display limit.
+	-- Balanced with the cap: fps holds at the cap, and spare time under it still goes into looks; the cap is not taken
+	-- for a display limit.
 	local S = fresh()
 	S.SetScaleMax(1.5)
-	S.SetGoal("eco")
+	S.SetCap(true)
 	start(S, 60)
 	run(3600, 60)
 	local up = 0
 	for _, w in ipairs(decisions()) do if w[1] ~= "maxFPS" and w[1] ~= "useMaxFPS" and w[2] > w[5] then up = up + 1 end end
-	check("eco: nothing above the profile over an hour at the cap", up == 0 and near(store.RenderScale, 1.0) and store.graphicsViewDistance == 5, up)
-	check("eco: our cap is not learned as the display's limit", ns.db.smart.ceiling == nil)
-	-- Low fps lowers; with room again it comes back to the profile and no further.
-	local n = #ns.writes
-	run(600, gpu(40))
-	local cuts = 0
-	for _, w in ipairs(decisions(n)) do if w[2] < w[5] then cuts = cuts + 1 end end
-	check("eco: low fps lowers", cuts >= 1 and store.shadowSoft == 0)
-	run(5400, 60)
-	local back = true
-	for cvar, v in pairs(PROFILE) do if type(v) == "number" and not near(tonumber(store[cvar]), v) then back = false end end
-	check("eco: recovery returns to the profile and no further", back and store.maxFPS == 60)
-	S.SetGoal("balanced")
+	check("cap: Balanced raises quality while fps holds at the cap", up >= 1 and store.maxFPS == 60, up)
+	check("cap: our cap is not learned as the display's limit", ns.db.smart.ceiling == nil)
+	S.SetCap(false)
 	run(20, 50)
-	check("eco: leaving it, the 5 min under our cap are forgotten", S.State().ceiling == nil and near(S.State().goal, 60), S.State().ceiling)
+	check("cap: unticked, the 5 min under our cap are forgotten", S.State().ceiling == nil and near(S.State().goal, 60), S.State().ceiling)
+end
+do
+	-- Performance with the cap trims early: 57 under a cap of 60 is under its line (97%), not Balanced's (93%).
+	local function cutsAt57(goal)
+		local S = fresh()
+		S.SetGoal(goal)
+		S.SetCap(true)
+		start(S, 60)
+		run(300, 57)
+		local cuts = 0
+		for _, w in ipairs(decisions()) do if w[1] ~= "maxFPS" and w[1] ~= "useMaxFPS" and w[2] < w[5] then cuts = cuts + 1 end end
+		return cuts
+	end
+	local perf, bal = cutsAt57("fps"), cutsAt57("balanced")
+	check("cap: Performance with the cap trims early", perf >= 1 and bal == 0, perf .. "/" .. bal)
 end
 do
 	-- In combat the cap write waits for the fight to end (held by the engine).
@@ -1116,51 +1880,83 @@ do
 	store.useMaxFPS, store.maxFPS = "1", 73
 	start(S, 60)
 	ns.InCombat = function() return true end
-	S.SetGoal("eco")
-	check("eco: in combat the cap write is held", store.maxFPS == 73 and #ns.held >= 1 and ns.held[#ns.held][3] == "smart mode (Eco)")
+	S.SetCap(true)
+	check("cap: in combat the cap write is held", store.maxFPS == 73 and #ns.held >= 1 and ns.held[#ns.held][3] == "smart mode (Cap FPS at my target)")
 	ns.InCombat = function() return false end
 end
 do
-	-- Eco through a reload keeps the player's own saved cap.
+	-- A saved table with the box ticked, through a reload, keeps the player's own saved cap.
 	local S = fresh()
 	store.useMaxFPS, store.maxFPS = "1", 60
 	ns.db.smart.ecoCap = { useMaxFPS = 1, maxFPS = 73 }
-	ns.db.smart.enabled, ns.db.smart.goal = true, "eco"
+	ns.db.smart.enabled, ns.db.smart.goal, ns.db.smart.capAtTarget = true, "fps", true
 	S = reload()
-	check("eco: a reload keeps the player's own saved cap", ns.db.smart.ecoCap.maxFPS == 73 and ns.db.smart.ecoCap.useMaxFPS == 1 and store.maxFPS == 60 and tonumber(store.useMaxFPS) == 1)
+	check("cap: a reload keeps the player's own saved cap", ns.db.smart.ecoCap.maxFPS == 73 and ns.db.smart.ecoCap.useMaxFPS == 1 and store.maxFPS == 60 and tonumber(store.useMaxFPS) == 1 and S.State().capped)
 	local n = #ns.writes
 	S = reload()
-	check("eco: nothing more on the next login", capWrites(n) == 0, capWrites(n))
+	check("cap: nothing more on the next login", capWrites(n) == 0, capWrites(n))
+	ns.db.smart.capAtTarget = nil
 	ns.commands.goal({ "eco" })
-	check("slash: goal eco", ns.db.smart.goal == "eco" and ns.logs[#ns.logs] == "Smart goal: Eco")
+	check("slash: goal eco is Performance with the cap on", ns.db.smart.goal == "fps" and S.Cap() and ns.logs[#ns.logs - 1] == "Eco is now Performance with Cap FPS at my target on." and ns.logs[#ns.logs] == "Smart goal: Performance")
+	S.SetGoal("balanced")
+	ns.commands.goal({ "performance" })
+	check("slash: goal performance", ns.db.smart.goal == "fps" and ns.logs[#ns.logs] == "Smart goal: Performance")
 	ns.commands.goal({ "raid", "eco" })
-	check("slash: goal per location eco", S.Goal("raid") == "eco")
+	check("slash: goal per location eco", S.Goal("raid") == "fps" and S.Cap())
+	ns.commands.goal({ "nope" })
+	check("slash: goal usage", ns.logs[#ns.logs]:find("/fsg goal <performance|balanced|fidelity>", 1, true) ~= nil, ns.logs[#ns.logs])
+	ns.commands.cap({ "off" })
+	check("slash: cap off", not S.Cap() and ns.logs[#ns.logs] == "Cap FPS at my target: off" and store.maxFPS == 73)
+	ns.commands.cap({ "on" })
+	check("slash: cap on", S.Cap() and ns.logs[#ns.logs] == "Cap FPS at my target: on" and store.maxFPS == 60)
+	ns.commands.cap({ "maybe" })
+	check("slash: cap usage", ns.logs[#ns.logs] == "Usage: /fsg cap on|off (cap FPS at your target)")
+	local names = {}
+	for i, g in ipairs(S.GOALS) do names[i] = g.key .. "=" .. g.name end
+	check("goals: Performance, Balanced, Fidelity", table.concat(names, ",") == "fps=Performance,balanced=Balanced,fidelity=Fidelity", table.concat(names, ","))
 end
 
 do
-	-- Eco caps at the player's own lower cap; a cap changed from outside becomes the player's; the saved cap goes only
-	-- once the write-back took (in combat it waits for the fight to end).
+	-- The cap stays at the player's own lower cap; a cap changed from outside becomes the player's; the saved cap goes
+	-- only once the write-back took (in combat it waits for the fight to end).
 	local S = fresh()
 	store.useMaxFPS, store.maxFPS = "1", 50
-	S.SetGoal("eco")
+	S.SetCap(true)
 	start(S, 60)
-	check("eco: the player's own lower cap stands", store.maxFPS == 50 and ns.db.smart.ecoCap.maxFPS == 50)
+	check("cap: the player's own lower cap stands", store.maxFPS == 50 and ns.db.smart.ecoCap.maxFPS == 50)
 	S.SetTarget(40)
-	check("eco: a lower target caps under it", store.maxFPS == 40)
+	check("cap: a lower target caps under it", store.maxFPS == 40)
 	store.maxFPS = 100
 	ns.Fire("CVAR_UPDATE", "maxFPS")
-	check("eco: an outside change is the player's cap, Eco's back on top", ns.db.smart.ecoCap.maxFPS == 100 and store.maxFPS == 40)
+	check("cap: an outside change is the player's cap, ours back on top", ns.db.smart.ecoCap.maxFPS == 100 and store.maxFPS == 40)
 	ns.Fire("CVAR_UPDATE", "maxFPS")
-	check("eco: our own cap write is not taken for the player's", ns.db.smart.ecoCap.maxFPS == 100)
+	check("cap: our own cap write is not taken for the player's", ns.db.smart.ecoCap.maxFPS == 100)
 	ns.InCombat = function() return true end
-	S.SetGoal("balanced")
-	check("eco: in combat the saved cap waits", ns.db.smart.ecoCap and ns.db.smart.ecoCap.maxFPS == 100)
+	S.SetCap(false)
+	check("cap: in combat the saved cap waits", ns.db.smart.ecoCap and ns.db.smart.ecoCap.maxFPS == 100)
 	ns.InCombat = function() return false end
 	ns.Fire("FSG_COMBAT_END")
-	check("eco: and is written back after the fight", ns.db.smart.ecoCap == nil and store.maxFPS == 100 and tonumber(store.useMaxFPS) == 1, store.maxFPS)
+	check("cap: and is written back after the fight", ns.db.smart.ecoCap == nil and store.maxFPS == 100 and tonumber(store.useMaxFPS) == 1, store.maxFPS)
 end
 
--- 10. Nothing in combat; the fight notice offers the next rungs; the player's buttons write.
+do
+	-- The engine fires CVAR_UPDATE inside the write: our own cap writes are not taken for the player's (no loop).
+	local S = fresh()
+	store.useMaxFPS, store.maxFPS = "1", 73
+	S.SetCap(true)
+	start(S, 60)
+	local write = ns.Apply.Write
+	ns.Apply.Write = function(cvar, value, ...)
+		local ok, v = write(cvar, value, ...)
+		ns.Fire("CVAR_UPDATE", cvar)
+		return ok, v
+	end
+	local n = #ns.writes
+	local ok = pcall(S.SetCap, false)
+	check("cap: a cap event inside its own write-back is not answered", ok and capWrites(n) == 2 and store.maxFPS == 73 and ns.db.smart.ecoCap == nil, capWrites(n))
+end
+
+-- 10. Nothing in combat: a long slow fight writes nothing until it ends; there is no fight notice.
 do
 	local S = fresh()
 	seeCeiling(74.5)
@@ -1170,26 +1966,11 @@ do
 	local fighting = true
 	ns.InCombat = function() return fighting end
 	ns.Fire("FSG_COMBAT_START")
-	local seen
-	ns.On("FSG_COMBAT_LOW", function(info) seen = info end)
-	run(4, 40)
-	check("combat: no notice before 5 s", seen == nil and S.CombatLow() == nil)
-	run(90, 40)
-	check("combat: nothing written or held", #ns.writes == 0 and #ns.held == 0 and S.State().status == "in combat")
-	check("combat: one notice with the next 3 rungs", fired("FSG_COMBAT_LOW") == 1 and seen and #seen.cuts == 3 and seen.cuts[1].cvar == "shadowSoft" and seen.cuts[2].cvar == "RenderScale" and near(seen.cuts[3].to, 0.9), seen and seen.cuts[1].cvar)
-	check("combat: Lower now writes as the player", S.ApplyCombatCuts() == 3 and ns.writes[1][3] == "you, in combat" and ns.writes[1][6].user == true and near(store.RenderScale, 0.9))
+	run(300, 30)
+	check("combat: a long slow fight writes and holds nothing", #ns.writes == 0 and #ns.held == 0 and S.State().status == "in combat", #ns.writes)
+	check("combat: no fight notice", S.CombatLow == nil and S.ApplyCombatCuts == nil and S.DeferCombatCuts == nil and fired("FSG_COMBAT_LOW") == 0)
 	fighting = false
 	ns.Fire("FSG_COMBAT_END")
-	check("combat: hidden at combat end", S.CombatLow() == nil and seen == nil)
-	check("combat: the zone remembers the player's cuts", ns.db.smart.areas["map:1"].pos == 3)
-	fighting = true
-	ns.Fire("FSG_COMBAT_START")
-	run(6, 40)
-	ns.writes = {}
-	check("combat: After combat queues", S.DeferCombatCuts() == true and #ns.writes == 0)
-	fighting = false
-	ns.Fire("FSG_COMBAT_END")
-	check("combat: After combat applies at the end", #ns.writes == 3 and ns.writes[1][3] == "you, after combat", #ns.writes)
 	run(4.5, 74.5)
 	check("combat end: warm-up first", S.State().status == "warming")
 end
@@ -1242,7 +2023,7 @@ do
 	local S = fresh()
 	check("goal/pace: defaults", S.Goal() == "balanced" and S.Pace() == "balanced" and S.State().style == "Balanced · Balanced")
 	check("goal/pace: unknown refused", S.SetGoal("turbo") == nil and S.SetPace("quality") == nil)
-	check("goal/pace: lists", #S.GOALS == 4 and S.GOALS[3].desc == "Your target is a minimum; spends spare FPS on looks." and #S.PACES == 3 and S.PACES[3].desc == "Changes only when you enter a new area.")
+	check("goal/pace: lists", #S.GOALS == 3 and S.GOALS[1].name == "Performance" and S.SetGoal("eco") == nil and S.GOALS[3].desc == "Your target is a minimum; spends spare FPS on looks." and #S.PACES == 3 and S.PACES[3].desc == "Changes only when you enter a new area.")
 	S.SetGoal("fps")
 	check("location goal: override wins", S.SetLocationGoal("city", "fidelity") and S.Goal("city") == "fidelity" and S.Goal("outdoor") == "fps")
 	S.SetLocationGoal("city", nil)
@@ -1250,7 +2031,7 @@ do
 	ns.commands.goal({ "fidelity" })
 	check("slash: goal", ns.db.smart.goal == "fidelity" and ns.logs[#ns.logs] == "Smart goal: Fidelity")
 	ns.commands.goal({ "outdoor", "fps" })
-	check("slash: goal per location", S.Goal("outdoor") == "fps" and ns.logs[#ns.logs] == "Open world: FPS")
+	check("slash: goal per location", S.Goal("outdoor") == "fps" and ns.logs[#ns.logs] == "Open world: Performance")
 	ns.commands.pace({ "smooth" })
 	check("slash: pace", S.Pace() == "smooth" and ns.logs[#ns.logs] == "Smart pace: Smooth")
 	ns.commands.target({ "90" })

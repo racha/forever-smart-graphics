@@ -529,7 +529,7 @@ UI.ProfilesTab = {
 }
 
 local function refreshMain() if main and main:IsShown() then UI.RefreshSoon(main) end end
-for _, message in ipairs({ "FSG_PROFILES_CHANGED", "FSG_LOCATION", "FSG_SMART", "FSG_SWITCHING", "FSG_UNSUPPORTED", "FSG_LIMIT", "FSG_CALIBRATE", "FSG_PENDING", "FSG_ADJUST", "FSG_SUGGEST" }) do ns.On(message, refreshMain) end
+for _, message in ipairs({ "FSG_PROFILES_CHANGED", "FSG_LOCATION", "FSG_SMART", "FSG_SWITCHING", "FSG_UNSUPPORTED", "FSG_LIMIT", "FSG_CALIBRATE", "FSG_PENDING", "FSG_ADJUST", "FSG_SUGGEST", "FSG_RAIDSET" }) do ns.On(message, refreshMain) end
 
 -- Addon compartment (minimap AddOns button), declared in the TOC. Blizzard calls these globals after
 -- forceinsecure(); the window opens on the next frame, outside the compartment menu's own click handling.

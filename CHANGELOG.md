@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.1.0-beta.1 — 2026-12-01
+
+- New: Measure this machine. On the Smart mode page (or `/fsg measure`), a 6-minute run, standing still outdoors, finds what each setting costs on your own computer. Smart mode then lowers the settings that help most on your machine first. Everything is put back at the end.
+- New: Smart mode remembers fights. Where fights run below your target, it lowers settings between pulls and while the loading screen is up, so the next fight starts ready. It still changes nothing during a fight.
+- New: `/fsg report` opens a text to copy into a bug report: your graphics settings, what Smart mode is doing, and your graphics card. It has no character, realm or account name in it.
+- New: the Smart mode page shows your 1% low FPS and stutters per minute.
+- New: Cap FPS at my target, a checkbox under Target FPS (or `/fsg cap on|off`). The game never draws more frames than your target: steadier, cooler and easier on the battery. It works with every goal, so Fidelity with the cap gives a steady target with the best picture that holds it.
+- The Eco goal is replaced by that checkbox. If you used Eco, you now have the Performance goal with Cap FPS at my target on.
+- The FPS goal is now called Performance.
+- New: Smart mode tells you when graphics aren't what holds your FPS back, such as a busy city limited by your processor, and names the busiest addons. It shows on the Smart mode page, on Overview and in `/fsg report`.
+- New: a sharper picture at lower render scale. As Smart mode lowers render scale it sharpens the picture a little more, and puts sharpening back when render scale returns. Sharpness is also a new setting in a profile's Detail group.
+- Pace is now one checkbox: Change settings only when I enter a new area. `/fsg pace` still offers all three paces.
+- Smart mode's status is shown in plain words, such as Steady, Lowering detail for FPS or Paused for the fight.
+- Measure this machine is offered once, the first time you turn Smart mode on. After that it sits under Advanced on the Smart mode page.
+- A goal per kind of place is now behind the Different goal per kind of place checkbox on the Locations page.
+- The Low FPS in this fight notice is gone. Smart mode never changes anything during a fight; fight memory takes care of the next one.
+- Smoother Smart mode:
+  - View distance, shadow quality and similar settings no longer drop and come straight back when a place gets heavy.
+  - Nothing is changed when a fight starts.
+  - Render scale comes back in bigger steps, so there are fewer stutters on the way up.
+  - Settings for a new place are applied while the loading screen is still up.
+  - Quality comes back while you stand still, not while you ride or turn.
+  - The first time you turn Smart mode on, your own frame cap becomes the target.
+  - Walking back and forth between places no longer swaps settings every time.
+  - Normal FPS wobble no longer makes Smart mode undo a good change and try it again.
+  - Fight memory checks that a lower setting made fights faster, and gives it back if it didn't. Boss fights are remembered on their own: after a wipe, settings are ready for the next pull, and trash fights aren't affected.
+  - After a hearth into a city Smart mode knows, its settings are applied while the loading screen is still up. A texture change that arrives after the screen lifts gets the usual countdown instead of a stutter in view.
+- When the game's separate Raid and Battleground graphics settings are in use, Smart mode adjusts only render scale there and says so on its page. A new button, Let Smart mode handle raids, turns them off so Smart mode can adjust everything. They come back when Smart mode is off.
+- Settings your graphics card doesn't offer are skipped instead of tried.
+- `/fsg selftest` shows how much time the addon itself takes.
+- Fixed: after a measurement or a goal change, a place could get the wrong settings on your next visit.
+- Fixed: in a place that can't reach your target, quality never came back between pulls.
+- Fixed: with the FPS cap on, changing your frame cap in the game's menu could cause an error.
+- Fixed: if the game closes during Find my best settings or a measurement, your settings are put back at the next login.
+
 ## 1.0.0 — 2026-11-21
 
 - Smart mode is steadier on every kind of machine:

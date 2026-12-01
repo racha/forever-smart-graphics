@@ -1,8 +1,10 @@
 -- Forever Smart Graphics "Smart mode" page. Row pattern adapted from Forever Controller
--- Tweaks' Tweaks tab (MIT, same author). What Smart mode does; its switch, target, goal and pace (each with its line
--- under it) and render scale minimum and maximum; what it is doing right now; what it learned per location (Save as
--- profile, Reset, Reset all) and the places that lagged, worst first (Forget), both folded. A, X and a right-click
--- are shortcuts for a row's buttons. Find my best settings lives on Overview. Without Smart.lua loaded the page says so.
+-- Tweaks' Tweaks tab (MIT, same author). What Smart mode does; its switch, target, Cap FPS at my target, goal (with
+-- its line under it), Change settings only when I enter a new area, and render scale minimum and maximum; what it is
+-- doing right now; what it learned per location (Save as profile, Reset, Reset all), the places that lagged, worst
+-- first (Forget), and Advanced (Measure this machine, which starts ns.Calibrate.Measure), all folded. A, X and a
+-- right-click are shortcuts for a row's buttons. Find my best settings lives on Overview. Without Smart.lua loaded the
+-- page says so.
 local _, ns = ...
 local UI = ns.UI
 local L = UI.L
@@ -20,9 +22,15 @@ local recent, lastSeen = {}, nil
 
 local function refresh() window:Refresh() end
 
+local function refused(reason)
+	page.refusal = reason
+	refresh()
+end
+
 local function toggle()
 	Smart.SetEnabled(not Smart.Enabled())
 	refresh()
+	UI.OfferMeasure(window, refused)
 end
 
 local function target() return ns.db.smart.target end
@@ -85,6 +93,34 @@ local function calibrating()
 	return state and state.running and state
 end
 
+local function measuredAt() return Smart.MeasuredAt and Smart.MeasuredAt() end
+
+-- A refusal stays on the line under the row until the next try.
+local function startMeasure()
+	if calibrating() then return end
+	page.refusal = nil
+	UI.StartMeasure(window, refused)
+end
+
+-- The raid set note: while the game's Raid and Battleground set holds, a button hands it to Smart mode (asks first);
+-- once handed over, Give it back. Nil when neither applies.
+local function raidNote(state)
+	local Apply = ns.Apply
+	if Apply.RaidSetHandedOver and Apply.RaidSetHandedOver() then
+		return { text = L.RAID_HANDED_NOTE, label = L.RAID_GIVE_BACK, action = Apply.GiveBackRaidSet and function()
+			Apply.GiveBackRaidSet()
+			refresh()
+		end }
+	end
+	if not state.raidSet then return end
+	return { text = L.RAID_SET_NOTE, label = L.RAID_HANDOVER, action = Apply.HandOverRaidSet and function()
+		UI.Confirm(window, L.RAID_HANDOVER_CONFIRM, nil, L.RAID_HANDOVER, function()
+			Apply.HandOverRaidSet()
+			refresh()
+		end)
+	end }
+end
+
 local function canFinish(state)
 	if state.ready then return true end
 	for _, scene in ipairs(state.scenes or {}) do if (scene.seconds or 0) >= FINISH_AFTER then return true end end
@@ -133,15 +169,32 @@ local function build(content, win)
 	UI.RowCheckbox(page.enable, toggle)
 	page.enable.onClick = toggle
 	page.target = sliderRow(content, L.TARGET, TARGET_MIN, TARGET_MAX, TARGET_STEP, nudgeTarget, setTarget)
-	for _, kind in ipairs({ "goal", "pace" }) do
-		if UI.SmartList(kind) then page[kind] = UI.SmartPicker(window, content, kind, refresh) end
-	end
+	page.cap = UI.CapRow(window, content, refresh)
+	if UI.SmartList("goal") then page.goal = UI.SmartPicker(window, content, "goal", refresh) end
+	page.pace = UI.PaceRow(window, content, refresh)
 	page.floor = sliderRow(content, L.FLOOR, FLOOR_MIN, FLOOR_MAX, 1, nudgeFloor, function(value) setFloor(value < FLOOR_STEP * 7 and FLOOR_MIN or math.floor(value / FLOOR_STEP + 0.5) * FLOOR_STEP) end)
 	page.scaleMax = sliderRow(content, L.SCALE_MAX, SCALE_MAX_MIN, SCALE_MAX_MIN, 1, nudgeScaleMax, function(value) setScaleMax(math.floor(value / FLOOR_STEP + 0.5) * FLOOR_STEP) end)
 	page.scaleMax:Hide()
+	if ns.Calibrate and ns.Calibrate.Measure then
+		page.advancedFold = UI.FoldSection(content, "advanced", L.ADVANCED)
+		page.advancedFold.onToggle = refresh
+		page.measure = UI.SettingRow(content, L.MEASURE)
+		page.measure.button = UI.SmallButton(page.measure, L.START)
+		page.measure.button:SetPoint("LEFT", page.measure, "CENTER", N.SLIDER_X, 0)
+		page.measure.button.action = startMeasure
+		page.measure.onClick = startMeasure
+		page.measureLine = UI.Description(content, "GameFontHighlightSmall")
+		page.measure:Hide()
+		page.measureLine:Hide()
+	end
 	page.nowSection = UI.Section(content, L.RIGHT_NOW)
 	page.lines = {}
-	for i = 1, 4 do page.lines[i] = UI.Description(content, i == 1 and "GameFontNormal" or i == 4 and "GameFontDisableSmall" or "GameFontHighlight") end
+	for i = 1, 5 do page.lines[i] = UI.Description(content, i == 1 and "GameFontNormal" or i == 5 and "GameFontDisableSmall" or "GameFontHighlight") end
+	page.limitLines = UI.BottleneckLines(content)
+	page.raidNote = UI.Description(content, "GameFontHighlight")
+	page.raidButton = UI.ButtonLine(content, { "" })
+	page.raidNote:Hide()
+	page.raidButton:Hide()
 	page.offLine = UI.Description(content, "GameFontDisable")
 	page.offLine:SetText(L.SMART_OFF_LINE)
 	page.learnedFold = UI.FoldSection(content, "learned", L.LEARNED_FOLD)
@@ -161,10 +214,11 @@ local function build(content, win)
 	page.noLag = UI.Description(content, "GameFontDisable")
 	page.noLag:SetText(L.NO_LAGGED)
 	page.lagRows = {}
-	-- Both start folded.
-	for _, key in ipairs({ "learned", "lagged" }) do if UI.Folded[key] == nil then UI.Folded[key] = true end end
+	-- All start folded.
+	for _, key in ipairs({ "learned", "lagged", "advanced" }) do if UI.Folded[key] == nil then UI.Folded[key] = true end end
 	page.learnedFold.Paint()
 	page.lagFold.Paint()
+	if page.advancedFold then page.advancedFold.Paint() end
 end
 
 -- The last changes Smart made, newest first; State() keeps only the latest, so the page remembers a few.
@@ -173,6 +227,15 @@ local function noteChange(last)
 	lastSeen = { cvar = last.cvar, from = last.from, to = last.to, t = last.t }
 	table.insert(recent, 1, lastSeen)
 	while #recent > HISTORY do table.remove(recent) end
+end
+
+-- "1% low 41 fps, 3 stutters per minute" once Smart has a minute of frame times; whole numbers from 10 up.
+local function frameLine(state)
+	local low, hitches = tonumber(state.low1), tonumber(state.hitches)
+	if not (low and hitches) then return "" end
+	local rate = hitches >= 10 and tostring(math.floor(hitches + 0.5)) or (string.format("%.1f", hitches):gsub("%.0$", ""))
+	if rate == "1" then return string.format(L.FRAME_LINE_ONE, math.floor(low + 0.5)) end
+	return string.format(L.FRAME_LINE, math.floor(low + 0.5), rate)
 end
 
 local function tick()
@@ -185,12 +248,13 @@ local function tick()
 	local fps = state.fps and tostring(math.floor(state.fps + 0.5)) or "--"
 	local ceiling = state.ceiling and Smart.Limit and Smart.Limit() and string.format(L.NOW_CEILING, math.floor(state.ceiling + 0.5)) or ""
 	lines[1]:SetText(string.format(L.NOW_LINE, (UI.SmartStatus(state):gsub("^%l", string.upper)), fps, math.floor(goal + 0.5), ceiling, ns.Location.LABELS[loc.key] or L.UNKNOWN_PLACE, UI.SmartStyle()))
-	lines[2]:SetText(state.cap and string.format(L.CAP, state.cap) or "")
+	lines[2]:SetText(frameLine(state))
+	lines[3]:SetText(state.cap and string.format(L.CAP, state.cap) or "")
 	local text = UI.ChangeText(state.last)
-	lines[3]:SetText(text and string.format(L.LAST, text) or L.NO_LAST)
+	lines[4]:SetText(text and string.format(L.LAST, text) or L.NO_LAST)
 	local older = {}
 	for i = 2, #recent do older[#older + 1] = UI.ChangeText(recent[i]) end
-	lines[4]:SetText(#older > 0 and string.format(L.BEFORE_THAT, table.concat(older, " · ")) or "")
+	lines[5]:SetText(#older > 0 and string.format(L.BEFORE_THAT, table.concat(older, " · ")) or "")
 end
 
 local function age(t)
@@ -236,6 +300,7 @@ local function percent(share) return math.floor((share or 0) * 100 + 0.5) end
 
 local function lagDetail(area)
 	local text = string.format(L.LAG_ROW, math.floor((area.fps or 0) + 0.5), math.floor((area.minFps or 0) + 0.5), percent(area.lagShare))
+	if area.fightFps then return text .. string.format(L.LAG_FIGHT_FPS, math.floor(area.fightFps + 0.5)) end
 	if area.combatDrop and area.combatDrop >= FIGHT_DROP then text = text .. string.format(L.LAG_FIGHTS, percent(area.combatDrop)) end
 	return text
 end
@@ -295,7 +360,7 @@ local function refreshPage(content)
 	content.target.slider:Set(value, tostring(value))
 	flow:Add(content.target, N.ROW_H)
 	nodes[#nodes + 1] = sliderNode(content.target, L.TARGET, L.TARGET_TIP, nudgeTarget)
-	for _, kind in ipairs({ "goal", "pace" }) do
+	for _, kind in ipairs({ "cap", "goal", "pace" }) do
 		if content[kind] then content[kind].Draw(flow, nodes, true) end
 	end
 	local floor = floorPercent()
@@ -315,11 +380,25 @@ local function refreshPage(content)
 	end
 
 	flow:Add(content.nowSection, N.SECTION_H, 0)
+	local raid = on and raidNote(Smart.State())
+	if raid then
+		local note, button = content.raidNote, content.raidButton.buttons[1]
+		note:SetText(raid.text)
+		flow:Add(note, note:GetStringHeight(), 4, N.LABEL_X)
+		if raid.action then
+			button:SetText(raid.label)
+			button:SetWidth((button:GetTextWidth() or 0) + 24)
+			button.action = raid.action
+			flow:Add(content.raidButton, N.BUTTON_H, 6)
+			nodes[#nodes + 1] = buttonNode(button, raid.text)
+		end
+	end
 	if on then
 		for _, line in ipairs(content.lines) do if line:GetText() ~= "" then flow:Add(line, LINE_H, 2, N.LABEL_X) end end
 	else
 		flow:Add(content.offLine, LINE_H, 2, N.LABEL_X)
 	end
+	UI.DrawBottleneck(flow, content.limitLines)
 
 	local items = learnedItems()
 	local learnedFold = content.learnedFold
@@ -376,6 +455,23 @@ local function refreshPage(content)
 			})
 			nodes[#nodes + 1] = buttonNode(row.buttons[1], L.LAG_TIP)
 		end
+	end
+
+	local advancedFold, measure = content.advancedFold, content.measure
+	if advancedFold then
+		flow:Add(advancedFold, N.SECTION_H, 0)
+		nodes[#nodes + 1] = foldNode(advancedFold, L.ADVANCED)
+	end
+	if measure and advancedFold.IsOpen() then
+		local t, refusal = measuredAt(), content.refusal
+		measure.button:SetText(t and L.MEASURE_AGAIN or L.START)
+		measure.button:SetWidth(math.max(56, (measure.button:GetTextWidth() or 0) + 24))
+		UI.SetRowEnabled(measure, not busy)
+		flow:Add(measure, N.ROW_H, 2)
+		local line = content.measureLine
+		line:SetText(refusal or (t and string.format(L.MEASURED_AT, age(t))) or L.MEASURE_NEVER)
+		flow:Add(line, line:GetStringHeight(), N.ROW_GAP, N.LABEL_X)
+		if not busy then nodes[#nodes + 1] = UI.Node(window, measure.button, startMeasure, { tip = { title = L.MEASURE, lines = { L.MEASURE_NEVER }, side = "right" } }) end
 	end
 	flow:Finish()
 	return nodes

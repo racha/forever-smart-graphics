@@ -3,6 +3,8 @@
 -- with Finish and Stop. Dialog art as in Forever Controller Tweaks' dialog (MIT, same author). A plain frame: it stays
 -- up in combat (no protected calls), takes mouse clicks and drags only and never keyboard focus; pads use /fsg finish
 -- and /fsg stop. The drag position is saved in db.options.calibratePos. Driven by FSG_CALIBRATE(state).
+-- While "Measure this machine" runs (state.measure) it shows the setting being measured, the hint, fps and Stop; the
+-- summary that ends a measurement opens a message (in combat the chat line Calibrate.lua writes says it).
 local _, ns = ...
 local UI = ns.UI
 local L = UI.L
@@ -10,6 +12,7 @@ local L = UI.L
 local WIDTH, PAD, ROW_H, MAX_SCENES, MAX_CHANGES, CHANGE_H = 280, 16, 18, 8, 6, 14
 local DEFAULT_X, DEFAULT_Y = -20, -230
 local FPS_EVERY = 1
+local MEASURING = "Measuring %d of %d: %s"
 
 local frame
 local Calibrate = {}
@@ -127,6 +130,27 @@ local function line(list, i, font)
 	return fs
 end
 
+local function measureLayout(state)
+	local m = state.measure
+	frame.title:SetText(string.format(MEASURING, m.index, m.total, m.label or m.cvar))
+	frame.hint:SetText(state.hint or "")
+	local y = PAD + frame.title:GetStringHeight() + 6
+	moveTo(frame.hint, "TOPLEFT", PAD, y)
+	y = y + frame.hint:GetStringHeight() + 8
+	for _, row in ipairs(frame.rows) do row:Hide() end
+	for _, fs in ipairs(frame.changes) do fs:Hide() end
+	frame.changesTitle:Hide()
+	frame.finish:Hide()
+	moveTo(frame.fps, "TOPLEFT", PAD, y)
+	updateFps()
+	y = y + 20
+	moveTo(frame.stop, "TOPRIGHT", -PAD, y)
+	y = y + 21 + 6
+	frame.pad:Hide()
+	frame:SetHeight(y + PAD)
+	frame:Show()
+end
+
 -- Lays the frame out from the top: title, hint, scenes, the changes it made, fps, buttons, the pad line (pad look
 -- only). It is placed when it shows, never while shown, so a drag is never pulled back.
 function Calibrate.Update(state)
@@ -137,6 +161,9 @@ function Calibrate.Update(state)
 
 	if not frame then build() end
 	if not frame:IsShown() then place() end
+	if state.measure then return measureLayout(state) end
+	frame.changesTitle:Show()
+	frame.finish:Show()
 	frame.title:SetText(string.format(L.CAL_TITLE, state.target or ns.db.smart.target))
 	frame.hint:SetText(state.hint or "")
 	local y = PAD + frame.title:GetStringHeight() + 6
@@ -200,6 +227,9 @@ function UI.FinishCalibration()
 	UI.ShowMessage(text, { { L.OK } })
 end
 
-ns.On("FSG_CALIBRATE", function(state) Calibrate.Update(state) end)
+ns.On("FSG_CALIBRATE", function(state)
+	Calibrate.Update(state)
+	if state and state.summary and not InCombatLockdown() then UI.ShowMessage(state.summary, { { L.OK } }) end
+end)
 ns.On("FSG_READY", function() if ns.Calibrate then Calibrate.Update(ns.Calibrate.State()) end end)
 ns.On("FSG_INPUT", function() if ns.Calibrate and frame and frame:IsShown() then Calibrate.Update(ns.Calibrate.State()) end end)

@@ -3,11 +3,16 @@
 --   W.cvars[name]         the CVar store (strings); W.ignore[name] = value makes a write read back that value instead.
 --   W.clamp[name] = n caps a write at n, like a client limit.
 --   W.cascade[name] = fn(value) runs after a write, like a graphics* preset rewriting engine cvars.
---   W.instance / W.resting / W.mapID / W.zone / W.subzone   what the location APIs return.
+--   W.instance / W.resting / W.mapID / W.zone / W.subzone / W.bind   what the location APIs return (W.bind: GetBindLocation).
 --   opts.maxScale / opts.aa   what GetMaxRenderScale and AntiAliasingSupported return (read when the Catalog loads).
 --   W.meta[field]         what C_AddOns.GetAddOnMetadata returns (Version, X-Website).
 --   W.writes              every SetCVar call in order: { cvar, value }.
 --   W.run(seconds, fps)   advances the clock frame by frame, running OnUpdate, tickers and timers.
+--   W.graphicsSet         what GetCurrentGraphicsSetting returns (0 normal, 1 the Raid and Battleground set).
+--   W.vrn[cvar][value]    the error index the game's value-support checks return (nil: supported).
+--   W.addons              other addons { name, loaded }; W.profiler { recent, peak, top, app, all } or nil (no profiler).
+--   W.titles[name]        an addon's title (C_AddOns.GetAddOnTitle), colour codes and all.
+--   W.player              the character, realm, account and guild names the report must never show.
 local ENGINE = { "Core.lua", "NewsData.lua", "News.lua", "Catalog.lua", "Profiles.lua", "Location.lua", "Apply.lua" }
 
 local DEFAULT_CVARS = {
@@ -19,7 +24,7 @@ local DEFAULT_CVARS = {
 	shadowSoft = "0", groundEffectDensity = "64", groundEffectDist = "200", groundEffectFade = "100", terrainLodDist = "450",
 	wmoLodDist = "650", horizonStart = "1500", lodObjectCullSize = "20", lodObjectFadeScale = "90", sunShafts = "1",
 	weatherDensity = "2", ffxglow = "1", reflectionMode = "1", shadowTextureSize = "2048", vrsValar = "0", shadowrt = "0",
-	shadowNumCascades = "3", assaoBlurPassCount = "2", ResampleAlwaysSharpen = "0", doodadLodScale = "100",
+	shadowNumCascades = "3", assaoBlurPassCount = "2", ResampleAlwaysSharpen = "0", ResampleSharpness = "1", doodadLodScale = "100",
 	ffxAntiAliasingMode = "1", useTargetFPS = "1", targetFPS = "60", maxFPS = "73", useMaxFPS = "1",
 }
 
@@ -46,7 +51,7 @@ return function(dir, opts)
 	for k, v in pairs(opts.cvars or {}) do W.cvars[k] = v end
 	W.ignore, W.cascade, W.clamp = {}, {}, {}
 	W.instance = { "", "none", 0, "", 0, 0, false, 0 }
-	W.resting, W.mapID, W.zone, W.subzone = false, 1412, "Mulgore", ""
+	W.resting, W.mapID, W.zone, W.subzone, W.bind = false, 1412, "Mulgore", "", "Thunder Bluff"
 	W.levels = opts.levels
 
 	local function lowerKey(name)
@@ -70,6 +75,7 @@ return function(dir, opts)
 	function IsResting() return W.resting end
 	function GetRealZoneText() return W.zone end
 	function GetSubZoneText() return W.subzone end
+	function GetBindLocation() return W.bind end
 	C_Map = { GetBestMapForUnit = function() return W.mapID end }
 	-- Optional table { [cvar] = { [level] = value } }; nil makes the Catalog fall back to its straight line.
 	function GetGraphicsCVarValueForQualityLevel(cvar, level)
@@ -80,7 +86,41 @@ return function(dir, opts)
 	SlashCmdList = {}
 	-- Version defaults to the repo checkout's dev build; set W.meta.Version (or opts.meta) per test.
 	W.meta = opts.meta or { Version = "@project-version@", ["X-Website"] = "https://example.invalid/fsg" }
-	C_AddOns = { GetAddOnMetadata = function(_, field) return W.meta[field] end }
+	W.graphicsSet, W.vrn, W.addons, W.titles = 0, {}, {}, {}
+	W.player = { name = "Zorbadin", realm = "Moonglade", account = "ZorbAccount#1234", guild = "Knights of Zorb" }
+	function GetCurrentGraphicsSetting() return W.graphicsSet end
+	function IsGraphicsCVarValueSupported(cvar, value) return (W.vrn[cvar] or {})[value] end
+	function IsGraphicsSettingValueSupported(cvar, value) return (W.vrn[cvar] or {})[value] end
+	function GetPhysicalScreenSize() return 2560, 1440 end
+	function UnitName() return W.player.name end
+	function GetRealmName() return W.player.realm end
+	function GetNormalizedRealmName() return W.player.realm end
+	function GetGuildInfo() return W.player.guild end
+	function BNGetInfo() return nil, W.player.account end
+	-- A spec may set C_VideoOptions before new() (secondary lighting): kept, the adapter list added.
+	C_VideoOptions = C_VideoOptions or {}
+	C_VideoOptions.GetGxAdapterInfo = function() return { { name = "Apple M2 Pro", isLowPower = false, isExternal = false } } end
+	-- W.profiler.top = { { addon, ms } } busiest first, .app / .all the game's and all addons' time (GetTopKAddOnsForMetric).
+	C_AddOnProfiler = {
+		IsEnabled = function() return W.profiler ~= nil end,
+		GetAddOnMetric = function(_, metric) return W.profiler and (metric == 4 and W.profiler.peak or W.profiler.recent) or 0 end,
+		GetApplicationMetric = function() return W.profiler and W.profiler.app or 0 end,
+		GetOverallMetric = function() return W.profiler and W.profiler.all or 0 end,
+		GetTopKAddOnsForMetric = function(_, k)
+			local out = {}
+			for i, row in ipairs(W.profiler and W.profiler.top or {}) do
+				if i <= k then out[i] = { addOnName = row[1], metricValue = row[2] } end
+			end
+			return out
+		end,
+	}
+	C_AddOns = {
+		GetAddOnMetadata = function(_, field) return W.meta[field] end,
+		GetAddOnTitle = function(name) return W.titles[name] or name end,
+		GetNumAddOns = function() return #W.addons end,
+		GetAddOnInfo = function(i) return W.addons[i][1], W.addons[i][1] end,
+		IsAddOnLoaded = function(i) return W.addons[i][2], W.addons[i][2] end,
+	}
 
 	C_CVar = {
 		GetCVar = function(name) return W.cvars[lowerKey(name)] end,
@@ -157,6 +197,7 @@ return function(dir, opts)
 		W.fire("ADDON_LOADED", "ForeverSmartGraphics")
 		W.fire("PLAYER_LOGIN")
 		W.fire("PLAYER_ENTERING_WORLD", true, false)
+		W.fire("LOADING_SCREEN_DISABLED")
 		W.run(1)
 	end
 

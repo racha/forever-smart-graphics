@@ -1,8 +1,7 @@
 -- Forever Smart Graphics notifications: one place near the top of the screen for every change the addon makes (each
 -- FSG_CHANGES batch: a profile switch, Smart mode at work, a restore, a change applied after combat), a waiting heavy
--- change (FSG_PENDING), a low-FPS suggestion (FSG_SUGGEST), Smart adjust's progress (FSG_ADJUST) and low FPS in a
--- fight (FSG_COMBAT_LOW). Each notice is a subtitle band, in the manner of Spoken's on-screen quest text (studied, not
--- copied): centred words with a soft shadow, the title gold and the details white, on a dark glow that is densest at
+-- change (FSG_PENDING), a low-FPS suggestion (FSG_SUGGEST) and Smart adjust's progress (FSG_ADJUST). Each notice is
+-- a subtitle band, in the manner of Spoken's on-screen quest text (studied, not copied): centred words with a soft shadow, the title gold and the details white, on a dark glow that is densest at
 -- the title's top centre and fades to nothing all round, with a thin gold line under the title that fades at its ends;
 -- buttons are quiet text under the words. Newest on top, at most three. A countdown shrinks the gold line from both
 -- ends. The frame is draggable
@@ -152,7 +151,7 @@ local function slotButton(slot, j)
 end
 
 -- Lays a notice out from the top (Spoken's subtitle spacing: 12 over the title, 8 to the details, 12 under): the
--- title (and a grey goal · pace tag), the details with an up or down mark, a third line, the buttons as quiet text
+-- title (and a grey goal tag), the details with an up or down mark, a third line, the buttons as quiet text
 -- under the words. Re-anchors only when the words or buttons changed: the countdown updates every second, and a button
 -- moved between mouse down and up drops the click.
 -- A line's full width, not the width it was last cut to.
@@ -181,7 +180,7 @@ local function drawSlot(slot, item)
 	slot.sub:SetText(item.sub or "")
 	-- A detail too long for the line drops its list (the tooltip has it) rather than end in "...".
 	if item.subShort and textWidth(slot.sub) > MAX_W - 2 * PAD then slot.sub:SetText(item.subShort) end
-	-- The goal and pace tag, muted, in the detail font at the end of the last detail line.
+	-- The goal tag, muted, in the detail font at the end of the last detail line.
 	local third = item.third
 	if item.tag then third = (third and third .. " " or "") .. TAG_COLOR .. (third and "· " or "") .. item.tag .. "|r" end
 	slot.third:SetText(third or "")
@@ -509,7 +508,7 @@ ns.On("FSG_ADJUST", adjust)
 -- in place for every batch, then a summary once no batch came for 4 s, 6 s), Smart adjust (its own notice), a restore,
 -- a change applied by Apply now or after combat. A profile switch that changes nothing still says "Now using" for
 -- 2.5 s. Smart's notice never shows with the settings window open or in combat. Every kind is off unless its option
--- is true: smartNotice (Smart at work, its adjust, after combat, low FPS in a fight), notifyProfile (a switch, a
+-- is true: smartNotice (Smart at work, its adjust, after combat), notifyProfile (a switch, a
 -- restore), announce (a heavy change waiting, then applied), suggest. The up and down marks are the minimal scroll bar's arrows
 -- (Blizzard_SharedXML/Shared/Scroll/MinimalScrollBar.xml); the icon is the addon's logo.
 local UP, DOWN = "minimal-scrollbar-arrow-top", "minimal-scrollbar-arrow-bottom"
@@ -667,39 +666,5 @@ ns.On("FSG_READY", function() lastProfile = select(2, activeLine()) end)
 ns.On("FSG_LOCATION", function() C_Timer.After(0, checkProfile) end)
 ns.On("FSG_PROFILES_CHANGED", function() C_Timer.After(0, checkProfile) end)
 
--- Low FPS in a fight: nothing changes in combat on its own; the notice offers to lower now or after the fight.
-local function cutNames(cuts)
-	local names = {}
-	for _, cut in ipairs(cuts or {}) do
-		local cvar = type(cut) == "table" and cut.cvar or cut
-		local entry = ns.Catalog.Get(cvar)
-		names[#names + 1] = entry and entry.label or tostring(cvar)
-	end
-	-- Too long for the line: the first name and how many more.
-	return table.concat(names, ", "), names[1] and names[1] .. (#names > 1 and string.format(L.CHANGED_MORE, #names - 1) or "")
-end
-
-ns.On("FSG_COMBAT_LOW", function(info)
-	if not (info and ns.Smart and UI.SmartNoticeOn()) then return end
-	Notify.Hide("smart")
-	local sub, subShort = cutNames(info.cuts)
-	Notify.Show("combat", {
-		text = string.format(L.COMBAT_LOW, math.floor((info.fps or 0) + 0.5), math.floor((info.goal or 0) + 0.5)),
-		sub = sub,
-		subShort = subShort,
-		buttons = {
-			{ L.LOWER_NOW, function()
-				Notify.Hide("combat")
-				ns.Smart.ApplyCombatCuts()
-			end },
-			{ L.AFTER_COMBAT, function()
-				Notify.Hide("combat")
-				ns.Smart.DeferCombatCuts()
-			end },
-		},
-	})
-end)
-
 ns.On("FSG_COMBAT_START", function() Notify.Hide("smart") end)
-ns.On("FSG_COMBAT_END", function() Notify.Hide("combat") end)
 

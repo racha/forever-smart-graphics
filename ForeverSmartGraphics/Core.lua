@@ -10,7 +10,8 @@
 local addonName, ns = ...
 ForeverSmartGraphics = ns
 
-local VERSION, DEBUG_CAP = 1, 500
+-- 2: smart.targetChosen exists; data saved before it chose its target already.
+local VERSION, DEBUG_CAP = 2, 500
 local PREFIX = "|cff66ccffSmart Graphics|r "
 local NONE = {}
 
@@ -77,7 +78,8 @@ function ns.debug(fmt, ...)
 	if not (db and db.options.debug) then return end
 
 	local log = db.debugLog
-	lastDebug = date("%H:%M:%S ") .. string.format(fmt, ...)
+	-- GetTime() to the millisecond orders the lines of one frame against the loading screen's events.
+	lastDebug = date("%H:%M:%S ") .. string.format("%.3f ", GetTime()) .. string.format(fmt, ...)
 	if #log < DEBUG_CAP then
 		log[#log + 1] = lastDebug
 		return
@@ -109,6 +111,12 @@ function ns.TogglePanel() ns.log("window not loaded") end
 -- Replaced by Panel/WhatsNew.lua.
 function ns.ShowWhatsNew() ns.log("window not loaded") end
 
+-- Replaced by the report window; without it the report goes to chat.
+function ns.ShowReport(text)
+	ns.log("report (the window is not loaded):")
+	for line in text:gmatch("[^\n]+") do print(line) end
+end
+
 function ForeverSmartGraphics_OnCompartmentClick() ns.TogglePanel() end
 function ForeverSmartGraphics_OnCompartmentEnter() end
 function ForeverSmartGraphics_OnCompartmentLeave() end
@@ -128,12 +136,12 @@ ns.SMART_TARGET, ns.SMART_FLOOR = { 20, 240, 60 }, { 0.33, 1.0, 0.75 }
 ns.SMART_SCALE_MAX = { 1.0, 2.0, 1.0 }
 local LOCATION_KEYS = { "city", "outdoor", "dungeon", "raid", "battleground", "arena" }
 local OVERRIDE_PATTERNS = { "^map:%d+$", "^instance:%d+$" }
--- Not in the Catalog (never in a profile or preset) but written by Apply, Smart's Eco goal and Find my best settings,
+-- Not in the Catalog (never in a profile or preset) but written by Apply, Smart's Cap FPS at my target and Find my best settings,
 -- so restorable.
 local EXTRA_CVARS = { "useTargetFPS", "maxFPS", "useMaxFPS" }
 ns.EXTRA_CVARS = EXTRA_CVARS
 -- Smart.lua's GOALS and PACES keys; engine_spec checks that both lists still agree.
-local GOALS = { fps = true, balanced = true, fidelity = true, eco = true }
+local GOALS = { fps = true, balanced = true, fidelity = true }
 local PACES = { aggressive = true, balanced = true, smooth = true }
 local DEFAULT_GOAL, DEFAULT_PACE = "balanced", "balanced"
 local NOTIFICATIONS = { "announce", "suggest", "smartNotice", "notifyProfile", "chatLog", "chatLogSmart" }
@@ -230,14 +238,22 @@ local function repairMappings(db, fix)
 	end
 end
 
-local function repairSmart(db, fix)
+-- older: saved by a version before smart.targetChosen, so a saved Smart table's target counts as chosen.
+local function repairSmart(db, fix, older)
 	local smart = asTable(db.smart)
+	if older and smart.targetChosen == nil then smart.targetChosen = true end
+	smart.targetChosen = smart.targetChosen == true or nil
 	local target, floor = ns.SMART_TARGET, ns.SMART_FLOOR
 	smart.enabled = bool(smart.enabled, false)
 	smart.target = within(smart.target, target[1], target[2], target[3])
 	smart.scaleFloor = within(smart.scaleFloor, floor[1], floor[2], floor[3])
 	local top = ns.SMART_SCALE_MAX
 	smart.scaleMax = within(smart.scaleMax, top[1], top[2], top[3])
+	-- The Eco goal became Performance with Cap FPS at my target (1.1.0): a move, not damage, so no "repaired" line.
+	if smart.goal == "eco" then smart.goal, smart.capAtTarget = "fps", true end
+	smart.capAtTarget = smart.capAtTarget == true or nil
+	smart.raidSetWas = smart.raidSetWas == true or nil
+	smart.measureOffered = smart.measureOffered == true or nil
 	if smart.goal ~= nil and not GOALS[smart.goal] then fix("smart.goal") end
 	smart.goal = GOALS[smart.goal] and smart.goal or DEFAULT_GOAL
 	if smart.pace ~= nil and not PACES[smart.pace] then fix("smart.pace") end
@@ -246,6 +262,7 @@ local function repairSmart(db, fix)
 	local goals, known = {}, {}
 	for _, key in ipairs(LOCATION_KEYS) do known[key] = true end
 	for key, goal in pairs(asTable(smart.goals)) do
+		if goal == "eco" then goal = "fps" end
 		if known[key] and GOALS[goal] then goals[key] = goal else fix("smart.goals." .. tostring(key)) end
 	end
 	smart.goals = goals
@@ -303,6 +320,7 @@ local function loadDB()
 	local fresh = next(db) == nil
 	local version = db.version
 	if type(version) ~= "number" or version < 1 or version % 1 ~= 0 then db.version = fresh and VERSION or 1 end
+	local older = type(db.smart) == "table" and db.version < 2
 	-- A newer version's profile values may use cvars or ranges this one doesn't know: kept as they are.
 	local newer = db.version > VERSION
 	if newer then ns.log("these settings were saved by a newer version of Smart Graphics; some may be ignored") end
@@ -346,7 +364,7 @@ local function loadDB()
 	captureOriginal(db)
 	repairProfiles(db, fix, newer)
 	repairMappings(db, fix)
-	repairSmart(db, fix)
+	repairSmart(db, fix, older)
 	repairNews(db, fresh, fix)
 	if not newer then db.version = VERSION end
 	ForeverSmartGraphicsDB = db
@@ -374,8 +392,9 @@ end)
 local HELP = "/fsg opens the window (so do the addon compartment and the minimap button). Commands: status"
 	.. " | use <profile name> (that profile everywhere) | profile <name>|auto|toggle <name> (hold a profile, for macros)"
 	.. " | restore (your original settings; Forever Smart Graphics turns off) | applynow (a waiting texture change)"
-	.. " | smart on|off | goal <fps|balanced|fidelity|eco> | goal <location> <goal|default> | pace <aggressive|balanced|smooth>"
+	.. " | smart on|off | goal <performance|balanced|fidelity> | cap on|off (cap FPS at your target) | goal <location> <goal|default> | pace <aggressive|balanced|smooth>"
 	.. " | target <fps> | floor <percent> | maxscale <percent> | findbest <fps> | finish | stop (Find my best settings)"
+	.. " | measure (what each setting costs on this computer) | report (text for a bug report)"
 	.. " | log on|off (settings changes in chat) | log smart on|off (Smart mode steps too) | whatsnew (what changed in this version) | debug on|off | selftest | help"
 
 function ns.commands.help() ns.log(HELP) end
@@ -408,6 +427,60 @@ function ns.commands.log(args)
 	ns.log(what .. " " .. word)
 end
 
+-- The game's own profiler (ms): the average over its last 60 frames and the peak since startup; nil without it.
+local RECENT, PEAK = 1, 4
+function ns.AddonCost()
+	local profiler = C_AddOnProfiler
+	if not (profiler and type(profiler.GetAddOnMetric) == "function") then return nil end
+	if type(profiler.IsEnabled) == "function" then
+		local ok, on = pcall(profiler.IsEnabled)
+		if ok and ns.plain(on) == false then return nil end
+	end
+	local metric = Enum and Enum.AddOnProfilerMetric or {}
+	local function read(which, fallback)
+		local ok, value = pcall(profiler.GetAddOnMetric, addonName, which or fallback)
+		return ok and tonumber(ns.plain(value)) or nil
+	end
+	local average = read(metric.RecentAverageTime, RECENT)
+	if average then return average, read(metric.PeakTime, PEAK) end
+end
+
+local SHARE_MIN = 1
+
+local function addonTitle(name)
+	local ok, title = pcall(C_AddOns and C_AddOns.GetAddOnTitle, name)
+	title = ok and ns.plain(title)
+	if type(title) ~= "string" then return name end
+	title = title:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+	return title ~= "" and title or name
+end
+
+-- Up to n { name = title, share = % of frame time }, busiest first, as the game's addon list counts a share: the
+-- addon's time over the game's own time plus that addon's. Empty when the profiler is missing, off or fails.
+function ns.TopAddons(n)
+	local profiler = C_AddOnProfiler
+	if not profiler then return {} end
+	local ok, on = pcall(profiler.IsEnabled)
+	if not (ok and ns.plain(on) == true) then return {} end
+	local recent = Enum and Enum.AddOnProfilerMetric and Enum.AddOnProfilerMetric.RecentAverageTime or RECENT
+	local okTop, top = pcall(profiler.GetTopKAddOnsForMetric, recent, n)
+	local okApp, app = pcall(profiler.GetApplicationMetric, recent)
+	local okAll, all = pcall(profiler.GetOverallMetric, recent)
+	top, app, all = okTop and ns.plain(top), okApp and tonumber(ns.plain(app)), okAll and tonumber(ns.plain(all))
+	if not (type(top) == "table" and app and all) then return {} end
+
+	local out = {}
+	for _, result in ipairs(top) do
+		local name = type(result) == "table" and ns.plain(result.addOnName)
+		local value = type(result) == "table" and tonumber(ns.plain(result.metricValue))
+		local total = value and app - all + value
+		local share = total and total > 0 and value / total * 100
+		if type(name) == "string" and share and share >= SHARE_MIN then out[#out + 1] = { name = addonTitle(name), share = share } end
+	end
+	table.sort(out, function(a, b) return a.share > b.share end)
+	return out
+end
+
 -- Pcall'd: the reading is for a bug report, so a missing API or another file's error must not stop it.
 local function safe(fn, ...)
 	if type(fn) ~= "function" then return "n/a" end
@@ -437,9 +510,10 @@ function ns.commands.selftest()
 	add("location %s (%s, %s), instance type %s, difficulty %s", tostring(loc.name), loc.key, loc.overrideKey, tostring(loc.instanceType), tostring(loc.difficultyID))
 	local active = ns.Apply.Active()
 	add("profile %s (%s), switching %s, pending %s", active.profileName, active.source, tostring(ns.db.options.switching), ns.Apply.Pending() and "yes" or "no")
-	local raidOn, set = ns.Get("RAIDsettingsEnabled"), safe(GetCurrentGraphicsSetting)
-	local active = set == "1" and "yes" or set == "0" and "no" or set
-	add("Raid and Battleground graphics set %s, active now: %s", raidOn == "1" and "turned on" or raidOn == "0" and "turned off" or "n/a", active)
+	local raidOn = ns.Get("RAIDsettingsEnabled")
+	add("Raid and Battleground graphics set %s, active now: %s", raidOn == "1" and "turned on" or raidOn == "0" and "turned off" or "n/a", ns.Apply.RaidSet() and "yes" or "no")
+	local average, peak = ns.AddonCost()
+	if average then add("addon cost %.3f ms per frame recently, peak %.2f ms", average, peak or 0) end
 	add("smart %s, window %s", ns.Smart and safe(function() return ns.Smart.State().status end) or "not loaded", ns.UI and ns.UI.Main and "loaded" or "not loaded")
 	ns.log("selftest: the debug log is on (/fsg debug off to stop). For a taint check type /console taintLog 2, then /reload.")
 end

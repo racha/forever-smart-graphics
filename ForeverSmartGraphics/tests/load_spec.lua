@@ -106,7 +106,7 @@ fire("PLAYER_LOGIN")
 fire("PLAYER_ENTERING_WORLD", true, false)
 W.advance(2)
 local db = ns.db
-check(db and db.version == 1 and db.profiles.default, "db ready with Default")
+check(db and db.version == 2 and db.profiles.default, "db ready with Default")
 check(db.original.RenderScale == "0.75", "original captured")
 check(#writes == 0, "Default writes nothing at login (" .. #writes .. ")")
 check(ns.Location.Current().key == "city", "Thunder Bluff resting = city")
@@ -137,7 +137,12 @@ check(ns.Location.Current().key == "outdoor", "left the city")
 check(tonumber(W.cvars.RenderScale) == 0.75, "open world back to the original render scale")
 
 ns.Profiles.Assign("dungeon", beyond)
-travel("party", "Ragefire Chasm", 213, 389)
+-- A loading screen writes in its own frame, before the world shows.
+place.type, place.name, place.map, place.id, place.zone = "party", "Ragefire Chasm", 213, 389, "Ragefire Chasm"
+fire("PLAYER_LEAVING_WORLD")
+fire("PLAYER_ENTERING_WORLD", false, false)
+check(W.cvars.groundEffectDensity == "256", "a loading screen applies the place's profile in the loading frame")
+W.advance(2)
 check(ns.Location.Current().key == "dungeon", "dungeon detected")
 check(W.cvars.groundEffectDensity == "256", "Beyond Ultra hidden detail applied in the dungeon")
 check(W.cvars.graphicsTextureResolution == "2", "heavy setting written on the loading screen")
@@ -172,7 +177,14 @@ check(not db.unsupported.vrsValar and db.limits.vrsValar == 0, "a refused value 
 travel("none", nil, 1412, 0)
 place.zone = "Mulgore"
 W.slash = function(msg) SlashCmdList.FOREVERSMARTGRAPHICS(msg) end
+-- The first time Smart mode is turned on, the player's own frame cap is the target.
+W.cvars.useMaxFPS = "1"
 W.slash("smart on")
+check(db.smart.target == 73 and db.smart.targetChosen == true, "the first Smart mode enable takes the frame cap as the target (" .. tostring(db.smart.target) .. ")")
+W.slash("smart off")
+W.cvars.useMaxFPS = "0"
+W.slash("smart on")
+check(db.smart.target == 73, "a later enable keeps the chosen target")
 W.slash("target 70")
 check(ns.Smart.Enabled() and db.smart.target == 70, "slash smart on / target")
 local function knobSum()
@@ -229,14 +241,25 @@ W.slash("smart on")
 load(40, 40, knobSum())
 check(tonumber(W.cvars.RenderScale) < 1.35 and W.cvars.ffxAntiAliasingMode == "2", "smart lowers a supersampled profile and leaves anti-aliasing alone (" .. W.cvars.RenderScale .. ")")
 
--- The Eco goal caps FPS at the target and hands the player's own cap back when it ends.
+-- Cap FPS at my target caps FPS at the target with any goal and hands the player's own cap back when it is off.
 local capBefore, capOnBefore = W.cvars.maxFPS, W.cvars.useMaxFPS
+W.slash("cap on")
+W.advance(1)
+check(tonumber(W.cvars.maxFPS) == db.smart.target and W.cvars.useMaxFPS == "1" and db.smart.capAtTarget, "the checkbox caps FPS at the target (" .. tostring(W.cvars.maxFPS) .. ")")
+W.slash("goal fidelity")
+W.advance(1)
+check(tonumber(W.cvars.maxFPS) == db.smart.target and W.cvars.useMaxFPS == "1", "the cap stays with another goal")
+W.slash("cap off")
+W.advance(1)
+check(W.cvars.maxFPS == capBefore and W.cvars.useMaxFPS == capOnBefore and not db.smart.capAtTarget, "unticking puts the player's own cap back")
+-- The old Eco command still works: Performance with the cap on.
 W.slash("goal eco")
 W.advance(1)
-check(tonumber(W.cvars.maxFPS) == db.smart.target and W.cvars.useMaxFPS == "1", "the Eco goal caps FPS at the target (" .. tostring(W.cvars.maxFPS) .. ")")
+check(db.smart.goal == "fps" and db.smart.capAtTarget and W.cvars.useMaxFPS == "1", "/fsg goal eco gives Performance with the cap on")
+W.slash("cap off")
 W.slash("goal balanced")
 W.advance(1)
-check(W.cvars.maxFPS == capBefore and W.cvars.useMaxFPS == capOnBefore, "leaving Eco puts the player's own cap back")
+check(W.cvars.maxFPS == capBefore and W.cvars.useMaxFPS == capOnBefore, "the player's own cap is back")
 W.slash("smart off")
 ns.Profiles.SetValue(sharp, "RenderScale", nil)
 ns.Profiles.SetValue(sharp, "ffxAntiAliasingMode", nil)
@@ -265,6 +288,28 @@ W.slash("finish")
 local best = ns.Profiles.FindByName and ns.Profiles.FindByName("Best for 60 FPS")
 check(best and db.locations.city == best and db.locations.outdoor == best, "Finish saves and assigns Best for 60 FPS")
 check(not ns.Smart.Enabled(), "smart stays off after Finish")
+
+-- Measure this machine: every Smart lever is stepped down and back, and its cost shows as measured afterwards.
+local quiet = knobSum()
+W.slash("measure")
+check(ns.Calibrate.State().running and ns.Calibrate.State().measure, "a measurement is running")
+for _ = 1, 900 do
+	if not ns.Calibrate.State().running then break end
+	W.fps = 60 * (1 + 3 * math.max(0, quiet - knobSum()))
+	W.advance(1, 1 / W.fps)
+end
+check(not ns.Calibrate.State().running and math.abs(knobSum() - quiet) < 1e-6, "the measurement ends by itself with every setting put back")
+local _, percent, source = ns.Catalog.Impact("RenderScale")
+check(source == "measured" and percent and percent > 0 and ns.Smart.MeasuredAt(), "render scale's cost reads as measured on this machine (" .. tostring(source) .. ")")
+check(not ns.Smart.Enabled(), "Smart mode stays as it was after a measurement")
+
+-- The bug report: one text, shown in its own window.
+local report = ns.Report()
+check(report:find("Forever Smart Graphics report", 1, true) and report:find("Render scale", 1, true), "the report lists the addon and its settings")
+W.slash("report")
+check(ns.UI.Current() and ns.UI.Current():IsShown(), "/fsg report opens the report window")
+W.press(ns.UI.Current(), "PAD2")
+check(not ns.UI.Current(), "the report window closes")
 
 -- The window.
 W.slash("")
@@ -295,6 +340,8 @@ W.slash("profile auto")
 check(ns.Apply.Active().source ~= "held" and db.held == nil, "/fsg profile auto goes back to the location's profile")
 
 -- What's new: the generated notes, the saved state and the window agree. Only closing the window stores the version.
+-- The running version is the newest notes' version, whatever the changelog's top entry is.
+C_AddOns.GetAddOnMetadata = function(_, field) return field == "Version" and ns.NEWS[1].version or nil end
 db.news.seen = "1.0.0-beta.1"
 local pending = ns.News.Pending()
 check(pending and pending.from == "1.0.0-beta.1" and pending.entries[1] == ns.NEWS[1], "an update lists the notes since the last seen version, newest first")

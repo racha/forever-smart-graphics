@@ -8,7 +8,7 @@ local function near(a, b) return a and b and math.abs(a - b) < 1e-6 end
 local W = new()
 W.login()
 local ns, db = W.ns, W.ns.db
-assert(db.version == 1 and ForeverSmartGraphicsDB == db and not W.said("repaired"))
+assert(db.version == 2 and ForeverSmartGraphicsDB == db and not W.said("repaired"))
 assert(db.options.switching == true and db.options.debug == false)
 for _, key in ipairs({ "announce", "suggest", "smartNotice", "notifyProfile", "chatLog", "chatLogSmart" }) do assert(db.options[key] == false, key .. " off by default") end
 assert(W.said("Smart Graphics|r is ready%. Type /fsg to open it%."), "first install greets once")
@@ -67,17 +67,33 @@ W = new({ db = { options = { calibratePos = { point = "CENTER", x = 10, y = -20 
 W.login()
 assert(W.same(W.ns.db.options.calibratePos, { point = "CENTER", x = 10, y = -20 }) and next(W.ns.db.limits) == nil and next(W.ns.db.smart.areas) == nil)
 
+-- smart.targetChosen: a first install has none, also after a reload; Smart data saved before the key chose its
+-- target already; anything but true is nil.
+local function reload(saved)
+	W = new({ db = W.copy(saved) })
+	W.login()
+	return W.ns.db.smart
+end
+W = new()
+W.login()
+assert(W.ns.db.smart.targetChosen == nil, "first install: not chosen")
+assert(reload(W.ns.db).targetChosen == nil, "first install, reloaded: still not chosen")
+assert(reload({ version = 1, smart = { target = 50 } }).targetChosen == true and W.ns.db.smart.target == 50, "saved before the key: chosen")
+assert(reload(W.ns.db).targetChosen == true, "chosen survives a reload")
+assert(reload({ version = 1, options = {} }).targetChosen == nil, "older data without Smart: not chosen")
+assert(reload({ version = 2, smart = { targetChosen = "yes" } }).targetChosen == nil)
+
 -- db: not a table, newer version, odd versions.
 W = new({ db = "garbage" })
 W.login()
-assert(W.ns.db.version == 1 and W.ns.db.profiles.default)
+assert(W.ns.db.version == 2 and W.ns.db.profiles.default)
 W = new({ db = { version = 9 } })
 W.login()
 assert(W.ns.db.version == 9 and W.said("newer version of Smart Graphics") and W.ns.db.profiles.default)
 for _, version in ipairs({ 0, -3, 1.5, 0 / 0, math.huge }) do
 	W = new({ db = { version = version, options = {} } })
 	W.login()
-	assert(W.ns.db.version == 1, "version " .. tostring(version))
+	assert(W.ns.db.version == 2, "version " .. tostring(version))
 end
 
 -- Catalog.
@@ -85,7 +101,7 @@ W = new()
 W.login()
 ns = W.ns
 local C = ns.Catalog
-assert(#C.LIST == 39 and C.LIST[1].group == "quality" and C.Get("rENDERsCALE").cvar == "RenderScale")
+assert(#C.LIST == 40 and C.LIST[1].group == "quality" and C.Get("rENDERsCALE").cvar == "RenderScale")
 local quality, rank, last = 0, { quality = 1, render = 2, hidden = 3 }, 1
 for _, entry in ipairs(C.LIST) do
 	if entry.group == "quality" then quality = quality + 1 end
@@ -352,6 +368,42 @@ W.fire("PLAYER_ENTERING_WORLD", false, false)
 W.run(1)
 assert(W.cvars.graphicsTextureResolution == "2" and ns.Apply.Pending() == nil and ns.Apply.Active().profileId == raid and ns.Apply.Active().loc.key == "raid")
 
+-- A loading screen into a place with another profile: every write, heavy ones too, lands in the
+-- PLAYER_ENTERING_WORLD frame, with nothing more 0.3 s later. The debug log shows the order with GetTime().
+W.instance = { "", "none", 0, "", 0, 0, false, 0 }
+W.fire("PLAYER_ENTERING_WORLD", false, false)
+W.run(4)
+P.SetValue(raid, "RenderScale", 0.6)
+db.options.debug, db.debugLog = true, {}
+W.instance = { "Nerub-ar", "raid", 14, "", 30, 0, false, 2657 }
+W.clearWrites()
+local frame = W.now
+W.fire("PLAYER_ENTERING_WORLD", false, false)
+W.fire("LOADING_SCREEN_DISABLED")
+assert(W.now == frame and W.cvars.graphicsTextureResolution == "2" and W.cvars.RenderScale == "0.6" and ns.Apply.Pending() == nil, "written in the loading frame")
+local inFrame = #W.writes
+W.run(1)
+assert(#W.writes == inFrame, "no second batch")
+local order, stamp = {}, string.format("%.3f ", frame)
+for _, line in ipairs(db.debugLog) do
+	for _, word in ipairs({ "PLAYER_ENTERING_WORLD", "location raid", "write graphicsTextureResolution", "LOADING_SCREEN_DISABLED" }) do
+		if line:find(stamp .. word, 1, true) then order[#order + 1] = word end
+	end
+end
+assert(W.same(order, { "PLAYER_ENTERING_WORLD", "location raid", "write graphicsTextureResolution", "LOADING_SCREEN_DISABLED" }), "debug order with ms times")
+db.options.debug = false
+-- The map id appears only 0.3 s after the screen: no place until then (the last one stays), then the place's
+-- profile, heavy ones too, with no countdown.
+local late = P.Create("Late", { graphicsTextureResolution = 1 })
+P.SetOverride("map:1414", "Late", late)
+W.instance, W.mapID = { "", "none", 0, "", 0, 0, false, 0 }, nil
+W.fire("PLAYER_ENTERING_WORLD", false, false)
+assert(ns.Apply.Active().loc.overrideKey ~= "map:0" and ns.Location.Waiting() and W.cvars.graphicsTextureResolution == "2")
+W.mapID = 1414
+W.run(0.5)
+assert(ns.Apply.Active().profileId == late and W.cvars.graphicsTextureResolution == "1" and ns.Apply.Pending() == nil, "late map: heavy at once")
+db.overrides["map:1414"], W.mapID = nil, 1412
+
 -- A hidden override no profile wants any more goes back to the original.
 W.instance = { "", "none", 0, "", 0, 0, false, 0 }
 P.Assign("outdoor", nil)
@@ -461,7 +513,7 @@ W.run(4)
 W.ns.Smart.SetEnabled(true)
 assert(smart.key == "outdoor" and W.cvars.RenderScale == "0.6" and W.cvars.useTargetFPS == "0")
 W.slash("status")
-assert(W.said("Mulgore · Open world: Default %(Default%) · smart holding · 60 fps"))
+assert(W.said("Mulgore · Open world: Default %(no profile set for this place%) · smart holding · 60 fps"))
 W.ns.Smart.SetEnabled(false)
 assert(W.cvars.RenderScale == "0.75" and W.cvars.useTargetFPS == "1")
 
@@ -477,7 +529,7 @@ assert(#W.ns.db.debugLog == 500)
 W.fire("PLAYER_LOGOUT")
 assert(W.ns.db.debugLog[500]:find("n 600") and W.ns.db.debugLog[1]:find("n 101"), "unrolled in order")
 W.slash("selftest")
-assert(W.said("selftest: 39 of 39 settings readable"))
+assert(W.said("selftest: 40 of 40 settings readable"))
 W.fire("ADDON_ACTION_BLOCKED", "ForeverSmartGraphics", "SetCVar")
 W.fire("ADDON_ACTION_BLOCKED", "ForeverSmartGraphics", "SetCVar")
 local blocked = 0
@@ -997,7 +1049,7 @@ W = new({ db = saved, cvars = { ffxAntiAliasingMode = "2" } })
 W.login()
 assert(W.ns.db.original.ffxAntiAliasingMode == "2" and W.ns.db.original.RenderScale == saved.original.RenderScale, "an older db gains the new cvar, the rest kept")
 
--- E1: Eco (global and per place) survives a reload; Core keeps every goal and pace Smart.lua knows.
+-- E1: Core keeps every goal and pace Smart.lua knows across a reload (Eco is gone from both lists since 1.1.0).
 GetUnitSpeed = GetUnitSpeed or function() return 0 end
 local FULL = { "Core.lua", "NewsData.lua", "News.lua", "Catalog.lua", "Profiles.lua", "Location.lua", "Apply.lua", "Smart.lua" }
 W = new({ files = FULL })
@@ -1087,9 +1139,9 @@ W.login()
 local values = W.ns.Profiles.Get(sharp).values
 assert(values.RenderScale == 1.5 and values.ffxAntiAliasingMode == 4 and values.graphicsParticleDensity == 0 and not W.said("repaired"), "a smaller display does not rewrite the profile")
 assert(W.ns.Profiles.Effective(sharp).RenderScale == 1 and W.ns.Profiles.Effective(sharp).ffxAntiAliasingMode == 2, "clamped at use")
-W = new({ db = { version = 2, profiles = { default = { name = "Default", values = { futureCvar = 3, RenderScale = 0.77 } } } } })
+W = new({ db = { version = 3, profiles = { default = { name = "Default", values = { futureCvar = 3, RenderScale = 0.77 } } } } })
 W.login()
-assert(W.ns.db.version == 2 and W.ns.db.profiles.default.values.futureCvar == 3 and W.ns.db.profiles.default.values.RenderScale == 0.77 and W.said("newer version"), "newer data kept as it is")
+assert(W.ns.db.version == 3 and W.ns.db.profiles.default.values.futureCvar == 3 and W.ns.db.profiles.default.values.RenderScale == 0.77 and W.said("newer version"), "newer data kept as it is")
 
 -- E20: a value held for a place the player already left is never written; only the current place's refresh lands.
 W = new()
@@ -1259,12 +1311,398 @@ P.Assign("city", rt)
 P.SetOverride("map:84", "Stormwind City", rt)
 P.Hold(rt)
 W.ns.db.smart.ceiling = { fps = 60, t = 1700000000, confirmed = true }
-W.ns.db.smart.goal, W.ns.db.smart.goals.raid = "eco", "fidelity"
+W.ns.db.smart.goal, W.ns.db.smart.goals.raid, W.ns.db.smart.capAtTarget = "balanced", "fidelity", true
 W.ns.db.options.calibratePos = { point = "TOP", x = 1, y = 2 }
 W.ns.Apply.Write("sunShafts", 2)
 W.fire("PLAYER_LOGOUT")
 local R = new({ db = W.copy(ForeverSmartGraphicsDB), meta = { Version = "1.0.0" } })
 R.login()
-assert(not R.said("repaired") and R.ns.Profiles.Held() == rt and R.ns.db.smart.goal == "eco" and R.ns.db.smart.ceiling.confirmed, "a used saved table loads clean")
+assert(not R.said("repaired") and R.ns.Profiles.Held() == rt and R.ns.db.smart.goal == "balanced" and R.ns.db.smart.capAtTarget == true and R.ns.db.smart.ceiling.confirmed, "a used saved table loads clean")
+
+-- N1: the Raid and Battleground graphics set counts only while it is turned on and the game uses it; FSG_RAIDSET on
+-- a change, at a location and when the option flips; profiles are still written; /fsg status says so last.
+W = new({ cvars = { RAIDsettingsEnabled = "1" } })
+local raidFired = {}
+W.ns.On("FSG_RAIDSET", function(on) raidFired[#raidFired + 1] = on end)
+W.login()
+W.run(1)
+assert(W.ns.Apply.RaidSet() == false and #raidFired == 0, "turned on but the normal set in use: not the raid set")
+W.graphicsSet = 1
+W.instance = { "Ragefire Chasm", "party", 1, "", 5, 0, false, 389 }
+W.fire("PLAYER_ENTERING_WORLD", false, false)
+W.run(1)
+assert(W.ns.Apply.RaidSet() == true and W.same(raidFired, { true }), "fires once at the location")
+local raidP = W.ns.Profiles.Create("Raid set", { graphicsSSAO = 0 })
+W.ns.Profiles.Assign("dungeon", raidP)
+assert(W.cvars.graphicsSSAO == "0", "profiles are still written while the raid set is in use")
+W.lines = {}
+W.slash("status")
+assert(W.lines[#W.lines]:find("the game's Raid and Battleground graphics set is in use here", 1, true), "status ends with the raid set")
+W.slash("selftest")
+assert(W.said("active now: yes"))
+W.cvars.RAIDsettingsEnabled = "0"
+W.fire("CVAR_UPDATE", "RAIDsettingsEnabled")
+assert(W.ns.Apply.RaidSet() == false and W.same(raidFired, { true, false }), "the option turned off ends it")
+W.lines = {}
+W.slash("status")
+assert(not W.said("Raid and Battleground"))
+local savedSet = GetCurrentGraphicsSetting
+GetCurrentGraphicsSetting = function() error("no") end
+W.cvars.RAIDsettingsEnabled = "1"
+assert(W.ns.Apply.RaidSet() == false, "a failing API is not the raid set")
+GetCurrentGraphicsSetting = savedSet
+
+-- N2: a value the game says this machine lacks is never written and never counts as a miss; any unclear answer is
+-- supported.
+W = new()
+W.login()
+local C, A = W.ns.Catalog, W.ns.Apply
+W.vrn.graphicsShadowQuality = { [5] = 2 }
+W.vrn.shadowrt = { [1] = 11, [2] = 0, [3] = 99 }
+assert(C.Supported("graphicsShadowQuality", 5) == false and C.Supported("graphicsShadowQuality", 4) == true)
+assert(C.Supported("shadowrt", 1) == false and C.Supported("shadowrt", 2) and C.Supported("shadowrt", 3), "only a known reason refuses")
+W.vrn.RenderScale, W.vrn.groundEffectDensity = { [1] = 1 }, { [64] = 1 }
+assert(C.Supported("RenderScale", 1) and C.Supported("groundEffectDensity", 64) and C.Supported("maxFPS", 60), "settings the menu never checks")
+W.vrn.vrsValar = { [1] = "VRN_UNSUPPORTED" }
+assert(C.Supported("vrsValar", 1) and C.Supported("graphicsShadowQuality", "x") and C.Supported("bogus", 1))
+local savedCheck = IsGraphicsSettingValueSupported
+IsGraphicsSettingValueSupported = function() error("no") end
+assert(C.Supported("graphicsShadowQuality", 5), "a failing check is supported")
+IsGraphicsSettingValueSupported = nil
+assert(C.Supported("graphicsShadowQuality", 5), "a missing check is supported")
+IsGraphicsSettingValueSupported = savedCheck
+W.clearWrites()
+for _ = 1, 3 do
+	local ok, why = A.Write("graphicsShadowQuality", 5)
+	assert(ok == false and why == "unsupported")
+end
+assert(not W.wrote("graphicsShadowQuality") and not W.ns.db.unsupported.graphicsShadowQuality, "not tried, no miss counted")
+assert(A.Write("graphicsShadowQuality", 4) and W.cvars.graphicsShadowQuality == "4")
+
+-- N3: the report is plain text, one fact per line, with no player names; /fsg report hands it to ns.ShowReport, which
+-- prints it to chat while the window is not loaded.
+W = new({ cvars = { RAIDsettingsEnabled = "1", gxApi = "metal", vsync = "0", maxFPSBk = "30", useMaxFPSBk = "0" }, meta = { Version = "1.1.0" } })
+W.addons = { { "ForeverSmartGraphics", true }, { "FPSMonitor", true }, { "Details", true }, { "GraphicsPlus", false }, { "ShadowedUnitFrames", true } }
+W.vrn.shadowrt = { [1] = 11, [2] = 11, [3] = 11 }
+W.login()
+W.ns.db.limits.RenderScale, W.ns.db.limitSides.RenderScale = 1.5, "max"
+W.ns.db.unsupported.vrsValar = true
+local report = W.ns.Report()
+for line in report:gmatch("[^\n]+") do assert(line == "Forever Smart Graphics report" or line == "Settings now:" or line:find("^[%w%p ][^:]*: "), "label: value " .. line) end
+for _, want in ipairs({ "Addon version: 1.1.0", "Client: 1.60.1 build 12345, interface 16001", "Graphics API: metal", "Graphics cards: Apple M2 Pro",
+	"Window size: 2560 x 1440", "Render scale: 75% (this machine 33% to 200%)", "Frame cap: 73", "Background frame cap: off", "Vertical sync: off",
+	"Place: Mulgore (Open world, map:1412)", "Profile: Default (no profile set for this place)", "Smart mode: not loaded", "Machine limits: Render scale max 150%",
+	"Settings this machine refused: Variable rate shading", "Values the game does not offer here: Ray traced shadows", "Raid and Battleground graphics set: not in use (option on)",
+	"Other graphics addons: FPSMonitor, ShadowedUnitFrames", "Shadow quality (graphicsShadowQuality): High", "Render scale (RenderScale): 75%" }) do
+	assert(report:find(want, 1, true), "report has " .. want)
+end
+for _, secret in pairs(W.player) do assert(not report:find(secret, 1, true), "no " .. secret) end
+assert(not report:find("Interface\\") and not report:find("/Users") and not report:find("|c"), "no paths or colour codes")
+local shown
+W.ns.ShowReport = function(text) shown = text end
+W.slash("report")
+assert(shown == report, "/fsg report opens the window with the report")
+W = new()
+W.login()
+W.lines = {}
+W.slash("report")
+assert(W.said("report %(the window is not loaded%)") and W.said("^Addon version: ") and W.said("^Frame cap: 73"), "the stub prints it")
+W.slash("help")
+assert(W.said("| measure %(") and W.said("| report %("), "help lists measure and report")
+-- With Smart loaded and measured.
+W.ns.Smart = { Enabled = function() return true end, State = function() return { status = "holding 58", goalKey = "fidelity", paceKey = "smooth", fps = 58 } end, MeasuredAt = function() return 1700000000 end }
+report = W.ns.Report()
+assert(report:find("Smart mode: holding 58", 1, true) and report:find("Smart goal and pace: fidelity, smooth", 1, true) and report:find("Smart target: 60 fps, now 58 fps", 1, true))
+assert(report:find("Smart render scale: 75% to 100%", 1, true) and report:find("Machine measured: ", 1, true) and not report:find("Machine measured: never", 1, true))
+W.ns.Smart.State = function() error("broken") end
+W.ns.Smart.MeasuredAt = nil
+report = W.ns.Report()
+assert(report:find("Smart mode: on", 1, true) and report:find("Machine measured: never", 1, true), "a failing Smart half still gives a report")
+
+-- N4: selftest prints the addon's own cost when the game's profiler gives it.
+W = new()
+W.login()
+W.slash("selftest")
+assert(not W.said("addon cost"), "no profiler, no line")
+W.profiler = { recent = 0.0123, peak = 2.5 }
+W.slash("selftest")
+assert(W.said("selftest: addon cost 0%.012 ms per frame recently, peak 2%.50 ms"))
+
+-- B1: a loading screen that still reads the continent map with no zone name is not a place: nothing fires or is
+-- written until the zone appears, then one loading FSG_LOCATION writes everything, heavy ones too, in that frame.
+W = new()
+C_Map.GetMapInfo = function(id) return { mapType = id == 1414 and 2 or 3, parentMapID = id == 1414 and 947 or 1414 } end
+W.login()
+W.run(4)
+local P = W.ns.Profiles
+P.Assign("city", P.Create("Cities", { graphicsSSAO = 0 }))
+P.SetOverride("map:1456", "Thunder Bluff", P.Create("Bluff", { graphicsSSAO = 1, graphicsTextureResolution = 1 }))
+local fired = {}
+W.ns.On("FSG_LOCATION", function(loc, _, loading) fired[#fired + 1] = { key = loc.overrideKey, loading = loading, writes = #W.writes } end)
+W.resting, W.mapID, W.zone = true, 1414, ""
+W.clearWrites()
+W.fire("PLAYER_ENTERING_WORLD", false, false)
+W.run(0.3)
+assert(#fired == 0 and #W.writes == 0 and W.ns.Location.Waiting(), "a continent read writes nothing")
+W.mapID, W.zone = 1456, "Thunder Bluff"
+W.run(0.1)
+assert(#fired == 1 and fired[1].key == "map:1456" and fired[1].loading and fired[1].writes > 0 and not W.ns.Location.Waiting(), "the zone fires once as loading")
+assert(W.cvars.graphicsTextureResolution == "1" and W.cvars.graphicsSSAO == "1" and W.ns.Apply.Pending() == nil, "heavy at once")
+W.run(1)
+assert(#fired == 1 and #W.writes == fired[1].writes, "every write in that frame")
+-- ZONE_CHANGED_NEW_AREA while waiting looks at once.
+W.mapID, W.zone = 1414, ""
+W.fire("PLAYER_ENTERING_WORLD", false, false)
+W.mapID, W.zone = 1638, "Mulgore"
+local frame = W.now
+W.fire("ZONE_CHANGED_NEW_AREA")
+assert(#fired == 2 and fired[2].key == "map:1638" and fired[2].loading and W.now == frame, "zone event fires at once")
+-- Still no zone after 5 s: taken as it is, not as a loading screen.
+W.mapID, W.zone = 1414, ""
+W.fire("PLAYER_ENTERING_WORLD", false, false)
+W.run(4.5)
+assert(#fired == 2, "still waiting at 4.5 s")
+W.run(1)
+assert(#fired == 3 and fired[3].key == "map:1414" and not fired[3].loading and not W.ns.Location.Waiting(), "taken after 5 s")
+-- An instance fires at PEW, whatever the map says.
+W.instance, W.mapID, W.zone = { "Nerub-ar", "raid", 14, "", 30, 0, false, 2657 }, nil, ""
+W.fire("PLAYER_ENTERING_WORLD", false, false)
+assert(#fired == 4 and fired[4].key == "instance:2657" and fired[4].loading, "instance at PEW")
+
+-- B2: the debug log notes an outside change only for a cvar the addon manages.
+W = new()
+W.login()
+W.ns.db.options.debug, W.ns.db.debugLog = true, {}
+W.cvars.Sound_MasterVolume = "0.5"
+W.fire("CVAR_UPDATE", "Sound_MasterVolume")
+W.cvars.graphicsSSAO, W.cvars.maxFPS = "1", "90"
+W.fire("CVAR_UPDATE", "graphicsSSAO")
+W.fire("CVAR_UPDATE", "maxFPS")
+local logged = table.concat(W.ns.db.debugLog, "\n")
+assert(not logged:find("Sound_MasterVolume", 1, true) and logged:find("cvar graphicsSSAO changed outside", 1, true) and logged:find("cvar maxFPS changed outside", 1, true), "only managed cvars")
+
+-- B3: a copy run from source reports a development build; status names the default source in words.
+W = new()
+W.login()
+assert(W.ns.Report():find("Addon version: development build", 1, true), "no digit, development build")
+W.lines = {}
+W.slash("status")
+assert(W.said("Default %(no profile set for this place%)"), "status wording")
+
+-- C1: a saved Eco goal (global or per kind of place) loads as Performance (fps) with Cap FPS at my target on, with
+-- no "repaired" line; the box stays as it was across a reload; any other value of the box becomes nil.
+W = new()
+W.login()
+W.fire("PLAYER_LOGOUT")
+local clean = W.copy(ForeverSmartGraphicsDB)
+local saved = W.copy(clean)
+saved.smart.goal, saved.smart.goals = "eco", { raid = "eco", city = "fidelity" }
+W = new({ db = saved })
+W.login()
+local s = W.ns.db.smart
+assert(s.goal == "fps" and s.capAtTarget == true and s.goals.raid == "fps" and s.goals.city == "fidelity" and not W.said("repaired"), "global and per-place Eco")
+W.fire("PLAYER_LOGOUT")
+local R = new({ db = W.copy(ForeverSmartGraphicsDB) })
+R.login()
+assert(R.ns.db.smart.goal == "fps" and R.ns.db.smart.capAtTarget == true and not R.said("repaired"), "capAtTarget survives a reload")
+saved = W.copy(clean)
+saved.smart.goal, saved.smart.goals, saved.smart.capAtTarget = "balanced", { raid = "eco" }, "yes"
+R = new({ db = saved })
+R.login()
+assert(R.ns.db.smart.goal == "balanced" and R.ns.db.smart.goals.raid == "fps" and R.ns.db.smart.capAtTarget == nil and not R.said("repaired"), "a per-place Eco alone keeps the box as it was")
+R.slash("help")
+assert(R.said("goal <performance|balanced|fidelity> | cap on|off %(cap FPS at your target%)") and not R.said("eco"), "help line")
+-- Status and report name the goal and say whether FPS is capped at the target.
+local GOALS = { { key = "fps", name = "Performance" }, { key = "balanced", name = "Balanced" }, { key = "fidelity", name = "Fidelity" } }
+local cap = true
+R.ns.Smart = { GOALS = GOALS, Enabled = function() return true end, Goal = function() return "fps" end, Cap = function() return cap end,
+	State = function() return { status = "holding 60", goalKey = "fps", paceKey = "smooth", fps = 60 } end }
+R.lines = {}
+R.slash("status")
+assert(R.said("smart goal Performance · FPS capped at target: yes"), "status line")
+local report = R.ns.Report()
+assert(report:find("Smart goal and pace: Performance, smooth", 1, true) and report:find("FPS capped at target: yes", 1, true), "report lines")
+cap = false
+assert(R.ns.Report():find("FPS capped at target: no", 1, true), "box off")
+R.ns.Smart.Cap = nil
+R.ns.db.smart.capAtTarget = true
+assert(R.ns.Report():find("FPS capped at target: yes", 1, true), "no Smart.Cap yet: the saved box")
+
+-- E5: ResampleSharpness is a hidden 0..2 setting, not a Smart knob; an older saved table gains its original once.
+W = new()
+W.login()
+local sharp = W.ns.Catalog.Get("ResampleSharpness")
+assert(sharp and sharp.group == "hidden" and sharp.min == 0 and sharp.max == 2 and not sharp.smart and W.ns.Catalog.Repair("ResampleSharpness", 0.73) == 0.7, "catalog entry")
+W.fire("PLAYER_LOGOUT")
+local older = W.copy(ForeverSmartGraphicsDB)
+older.original.ResampleSharpness = nil
+W = new({ db = older, cvars = { ResampleSharpness = "0.4" } })
+W.login()
+assert(W.ns.db.original.ResampleSharpness == "0.4" and not W.said("repaired"), "captured for an older table")
+W.fire("PLAYER_LOGOUT")
+W = new({ db = W.copy(ForeverSmartGraphicsDB), cvars = { ResampleSharpness = "1.5" } })
+W.login()
+assert(W.ns.db.original.ResampleSharpness == "0.4", "captured once")
+
+-- E2: the raid set handed over to Smart mode comes back exactly once on every way out.
+local function raidWrites(H)
+	local n = 0
+	for _, w in ipairs(H.writes) do if w[1] == "RAIDsettingsEnabled" then n = n + 1 end end
+	return n
+end
+W = new({ cvars = { RAIDsettingsEnabled = "1" } })
+W.login()
+local smartOnNow, raidFired = true, {}
+W.ns.Smart = { Enabled = function() return smartOnNow end }
+W.ns.On("FSG_RAIDSET", function(on) raidFired[#raidFired + 1] = on end)
+assert(W.ns.Apply.HandOverRaidSet() and W.cvars.RAIDsettingsEnabled == "0" and W.ns.db.smart.raidSetWas and W.ns.Apply.RaidSetHandedOver() and #raidFired == 1, "handed over")
+assert(not W.ns.Apply.HandOverRaidSet() and raidWrites(W) == 1 and not W.ns.Catalog.Get("RAIDsettingsEnabled"), "once, never a profile setting")
+W.ns.Fire("FSG_SMART")
+assert(W.cvars.RAIDsettingsEnabled == "0", "kept while Smart mode is on")
+smartOnNow = false
+W.ns.Fire("FSG_SMART")
+W.ns.Fire("FSG_SMART")
+assert(W.cvars.RAIDsettingsEnabled == "1" and W.ns.db.smart.raidSetWas == nil and raidWrites(W) == 2 and #raidFired == 2, "Smart mode off gives it back once")
+assert(not W.ns.Apply.GiveBackRaidSet() and raidWrites(W) == 2)
+smartOnNow = true
+W.ns.Apply.HandOverRaidSet()
+W.ns.Smart.SetEnabled = function() smartOnNow = false; W.ns.Fire("FSG_SMART") end
+W.slash("restore")
+assert(W.cvars.RAIDsettingsEnabled == "1" and W.ns.db.smart.raidSetWas == nil and raidWrites(W) == 4, "/fsg restore gives it back once")
+W.ns.Smart = nil
+W.ns.db.options.switching = true
+W.ns.Apply.HandOverRaidSet()
+W.ns.Apply.RestoreOriginal()
+assert(W.cvars.RAIDsettingsEnabled == "1" and raidWrites(W) == 6, "RestoreOriginal without Smart loaded")
+W.ns.Apply.HandOverRaidSet()
+W.ns.db.smart.enabled = true
+W.fire("PLAYER_LOGOUT")
+local handed = W.copy(ForeverSmartGraphicsDB)
+local R = new({ db = W.copy(handed), cvars = { RAIDsettingsEnabled = "0" } })
+R.login()
+assert(R.cvars.RAIDsettingsEnabled == "0" and R.ns.db.smart.raidSetWas == true, "Smart mode on at login: still handed over")
+handed.smart.enabled = false
+R = new({ db = handed, cvars = { RAIDsettingsEnabled = "0" } })
+R.login()
+assert(R.cvars.RAIDsettingsEnabled == "1" and R.ns.db.smart.raidSetWas == nil and raidWrites(R) == 1, "login with Smart mode off gives it back")
+local odd = R.copy(ForeverSmartGraphicsDB)
+odd.smart.raidSetWas, odd.smart.measureOffered = "yes", 1
+R = new({ db = odd })
+R.login()
+assert(R.ns.db.smart.raidSetWas == nil and R.ns.db.smart.measureOffered == nil, "repair keeps true or nil")
+
+-- E3: the busiest addons from the game's profiler, as its addon list counts a share; under 1% left out.
+W = new()
+W.login()
+assert(#W.ns.TopAddons(3) == 0, "no profiler")
+W.profiler = { recent = 0.01, peak = 1, app = 10, all = 4, top = { { "BigAddon", 3 }, { "Tiny", 0.05 }, { "Mid", 1 } } }
+W.titles.BigAddon = "|cffff0000Big|r Addon"
+local top = W.ns.TopAddons(3)
+assert(#top == 2 and top[1].name == "Big Addon" and math.abs(top[1].share - 100 / 3) < 0.01 and top[2].name == "Mid" and math.abs(top[2].share - 100 / 7) < 0.01, "busiest first, titles plain")
+assert(#W.ns.TopAddons(1) == 1, "at most n")
+C_AddOnProfiler.IsEnabled = function() return false end
+assert(#W.ns.TopAddons(3) == 0, "profiler off")
+C_AddOnProfiler.IsEnabled = function() error("gone") end
+assert(#W.ns.TopAddons(3) == 0, "profiler failing")
+C_AddOnProfiler.IsEnabled = function() return true end
+-- E3/E4: the report names the limit and the busiest addons; status and report use Smart's plain words.
+local limit
+W.ns.Smart = { Enabled = function() return true end, State = function() return { status = "holding", goalKey = "balanced", paceKey = "balanced" } end,
+	StatusText = function() return "Steady" end, Bottleneck = function() return limit end }
+report = W.ns.Report()
+assert(report:find("Smart mode: Steady (holding)", 1, true) and not report:find("Limit here", 1, true) and not report:find("Busiest addons", 1, true), "nothing known: no limit line")
+limit = { cpu = true }
+report = W.ns.Report()
+assert(report:find("Limit here: processor\nBusiest addons: Big Addon 33%, Mid 14%", 1, true), "processor and busiest addons")
+limit = { ceiling = 48.6 }
+W.profiler.top = {}
+report = W.ns.Report()
+assert(report:find("Limit here: 49 fps", 1, true) and not report:find("Busiest addons", 1, true), "ceiling, no addons")
+W.lines = {}
+W.slash("status")
+assert(W.said("smart Steady ·") and not W.said("smart holding"), "status shows the plain word")
+W.ns.Smart.StatusText, W.ns.Smart.Bottleneck = nil, nil
+W.lines = {}
+W.slash("status")
+assert(W.said("smart holding ·") and W.ns.Report():find("Smart mode: holding\n"), "an older Smart: the raw word")
+
+-- E1: loading means the screen is up. A hearth into a known place writes everything behind the screen; a wrong
+-- guess, or a zone that arrives after the screen lifted, puts heavy writes on the countdown.
+local function hearthWorld()
+	local H = new()
+	C_Map.GetMapInfo = function(id) return { mapType = id == 1414 and 2 or 3, parentMapID = 1414 } end
+	H.login()
+	H.run(4)
+	local P = H.ns.Profiles
+	P.SetOverride("map:1456", "Thunder Bluff", P.Create("Bluff", { graphicsTextureResolution = 1, graphicsSSAO = 1 }))
+	P.SetOverride("map:1638", "Mulgore", P.Create("Plains", { graphicsTextureResolution = 2, graphicsSSAO = 0 }))
+	H.mapID, H.zone = 1412, "The Barrens"
+	H.fire("ZONE_CHANGED_NEW_AREA")
+	H.run(1)
+	H.fired = {}
+	H.ns.On("FSG_LOCATION", function(loc, _, loading) H.fired[#H.fired + 1] = { key = loc.overrideKey, loading = loading, at = H.now } end)
+	H.clearWrites()
+	return H
+end
+local function travel(H, castAgo)
+	if castAgo then
+		H.fire("UNIT_SPELLCAST_SUCCEEDED", "player", "Cast-1", 8690)
+		H.run(castAgo)
+	end
+	H.fire("PLAYER_LEAVING_WORLD")
+	H.resting, H.mapID, H.zone = true, 1414, ""
+	local frame = H.now
+	H.fire("PLAYER_ENTERING_WORLD", false, false)
+	return frame
+end
+W = hearthWorld()
+local frame = travel(W, 10)
+local inFrame = #W.writes
+assert(#W.fired == 1 and W.fired[1].key == "map:1456" and W.fired[1].loading and W.fired[1].at == frame, "hearth guess fires at PEW")
+assert(W.cvars.graphicsTextureResolution == "1" and W.cvars.graphicsSSAO == "1" and W.ns.Apply.Pending() == nil and inFrame > 0, "everything in the PEW frame")
+W.run(1.3)
+W.fire("LOADING_SCREEN_DISABLED")
+W.run(1.9)
+W.mapID, W.zone = 1456, "Thunder Bluff"
+W.run(1)
+assert(#W.fired == 1 and #W.writes == inFrame and not W.ns.Location.Waiting(), "the right guess: nothing more")
+-- A wrong guess: the real place after the screen lifted takes the countdown for its heavy part.
+W = hearthWorld()
+travel(W, 10)
+W.run(1.3)
+W.fire("LOADING_SCREEN_DISABLED")
+W.run(1.9)
+W.mapID, W.zone = 1638, "Mulgore"
+W.run(0.3)
+assert(#W.fired == 2 and W.fired[2].key == "map:1638" and not W.fired[2].loading, "corrected, not as loading")
+assert(W.cvars.graphicsSSAO == "0" and W.cvars.graphicsTextureResolution == "1" and W.ns.Apply.Pending().values.graphicsTextureResolution == 2, "heavy on the countdown")
+-- No hearth: a zone that arrives after the screen lifted takes the countdown too.
+W = hearthWorld()
+travel(W)
+assert(#W.fired == 0 and #W.writes == 0, "no guess without a hearth")
+W.run(1.3)
+W.fire("LOADING_SCREEN_DISABLED")
+W.run(1.9)
+W.mapID, W.zone = 1456, "Thunder Bluff"
+W.run(0.3)
+assert(#W.fired == 1 and not W.fired[1].loading and W.cvars.graphicsSSAO == "1" and W.cvars.graphicsTextureResolution == "2" and W.ns.Apply.Pending().values.graphicsTextureResolution == 1, "late zone: countdown")
+-- A cast more than 20 s before the screen is not a hearth; another unit's cast is not ours.
+W = hearthWorld()
+travel(W, 25)
+assert(#W.fired == 0, "old cast")
+W = hearthWorld()
+W.fire("UNIT_SPELLCAST_SUCCEEDED", "party1", "Cast-2", 8690)
+travel(W)
+assert(#W.fired == 0, "someone else's hearth")
+-- A zone Smart mode remembers matches too; an unknown bind location is today's wait.
+W = hearthWorld()
+W.ns.db.smart.areas["map:1637"] = { name = "Orgrimmar", locKey = "city" }
+W.bind = "orgrimmar "
+travel(W, 10)
+assert(#W.fired == 1 and W.fired[1].key == "map:1637" and W.fired[1].loading, "remembered zone")
+W = hearthWorld()
+W.bind = "Dalaran"
+travel(W, 10)
+assert(#W.fired == 0 and W.ns.Location.Waiting(), "unknown bind location")
 
 io.write("engine_spec: all passed\n")

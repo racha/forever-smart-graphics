@@ -307,3 +307,114 @@ function ns.ShowWhatsNew()
 end
 
 UI.WhatsNew = function() return window end
+
+-- The bug-report window (ns.ShowReport): ns.Report()'s text in a read-only multi-line edit box, focused with all of it
+-- selected so Ctrl+C copies it. While the box has the keyboard focus it takes every key, so none reaches the game's
+-- bindings; Escape there closes the window, and every close clears the focus. Combat closes it like any window.
+local REPORT_W, REPORT_H = 640, 520
+local REPORT_X, REPORT_VIEW_Y, REPORT_VIEW_W, REPORT_VIEW_H, REPORT_LINE = 24, -68, 576, 390, 14
+local report, reportText, reportOffset = nil, "", 0
+
+local function closeReport() UI.CloseAll() end
+
+-- The box grows with its text; the line count is its floor while the game has not laid the text out yet.
+local function reportHeight()
+	local _, breaks = reportText:gsub("\n", "")
+	return math.max(report.edit:GetHeight() or 0, (breaks + 1) * REPORT_LINE)
+end
+
+local function scrollReport(value)
+	local range = math.max(0, reportHeight() - REPORT_VIEW_H)
+	reportOffset = math.max(0, math.min(value, range))
+	report.scroll:SetVerticalScroll(reportOffset)
+	report.bar:Set(reportOffset / REPORT_LINE, REPORT_VIEW_H / REPORT_LINE, (range + REPORT_VIEW_H) / REPORT_LINE)
+end
+
+local function selectAll()
+	report.edit:SetFocus()
+	report.edit:HighlightText()
+end
+
+local function buildReport()
+	if report then return report end
+
+	report = UI.NewWindow(REPORT_W, REPORT_H)
+	UI.AddPortrait(report, PORTRAIT)
+	report.glow = UI.Glow(report, report.NineSlice, "gamepad-uiframemetal-largeportrait-focus", -20, 24, 14, -14)
+	report:SetTitle(L.REPORT_TITLE)
+	report.ClosePanelButton:SetScript("OnClick", closeReport)
+	-- Right of the portrait, where What's new has its version line.
+	report.hint = UI.Text(report, "GameFontHighlight", VERSION_X, -VERSION_Y, L.REPORT_HINT, REPORT_W - VERSION_X - REPORT_X)
+	report.hint:SetWordWrap(false)
+
+	local inset = CreateFrame("Frame", nil, report, "InsetFrameTemplate")
+	inset:SetPoint("TOPLEFT", report, "TOPLEFT", REPORT_X - 6, REPORT_VIEW_Y + 6)
+	inset:SetSize(REPORT_VIEW_W + 12, REPORT_VIEW_H + 12)
+	local scroll = CreateFrame("ScrollFrame", nil, report)
+	scroll:SetPoint("TOPLEFT", report, "TOPLEFT", REPORT_X, REPORT_VIEW_Y)
+	scroll:SetSize(REPORT_VIEW_W, REPORT_VIEW_H)
+	local edit = CreateFrame("EditBox", nil, scroll)
+	edit:SetMultiLine(true)
+	edit:SetAutoFocus(false)
+	edit:SetMaxLetters(0)
+	edit:SetFontObject("GameFontHighlightSmall")
+	edit:SetWidth(REPORT_VIEW_W)
+	scroll:SetScrollChild(edit)
+	-- Typing, pasting or deleting puts the text back: the box is for copying only.
+	edit:SetScript("OnTextChanged", function(self, user)
+		if not user then return end
+		self:SetText(reportText)
+		self:HighlightText()
+	end)
+	edit:SetScript("OnEscapePressed", closeReport)
+	edit:SetScript("OnCursorChanged", function(_, _, y, _, h)
+		local top = -(y or 0)
+		if top < reportOffset then return scrollReport(top) end
+		if top + (h or 0) > reportOffset + REPORT_VIEW_H then scrollReport(top + (h or 0) - REPORT_VIEW_H) end
+	end)
+	local function wheel(_, delta) scrollReport(reportOffset - delta * 3 * REPORT_LINE) end
+	scroll:EnableMouseWheel(true)
+	scroll:SetScript("OnMouseWheel", wheel)
+	report.scroll, report.edit = scroll, edit
+	report.bar = UI.ScrollBar(report, REPORT_VIEW_H, function(top) scrollReport(top * REPORT_LINE) end)
+	report.bar:SetPoint("TOPLEFT", report, "TOPLEFT", REPORT_W - 32, REPORT_VIEW_Y)
+	report.bar:SetScript("OnMouseWheel", wheel)
+
+	report.close = UI.SmallButton(report, L.CLOSE)
+	report.close:SetSize(UI.N.BUTTON_W, UI.N.BUTTON_H)
+	report.close:SetPoint("BOTTOMRIGHT", UI.N.CLOSE_X, UI.N.CLOSE_Y)
+	report.close.action = closeReport
+
+	-- D-pad up and down scroll the text while it can move that way; down at its end reaches Close, up from Close comes
+	-- back. A on the text selects it all.
+	local textNode, closeNode
+	textNode = UI.Node(report, scroll, selectAll, { noSide = true, onFocus = function() end, onMove = function(_, dy)
+		local before = reportOffset
+		if dy ~= 0 then scrollReport(reportOffset - dy * 3 * REPORT_LINE) end
+		if dy < 0 and reportOffset == before then report:Focus(closeNode) end
+		return true
+	end })
+	closeNode = UI.Node(report, report.close, closeReport, { onMove = function(_, dy)
+		if dy > 0 then report:Focus(textNode) end
+		return true
+	end })
+	report.OnRefresh = function(self)
+		self:SetNodes({ textNode, closeNode })
+		self:SetPrompts({ { "PAD1", L.SELECT }, { "PAD2", L.CLOSE } })
+	end
+	report.OnClosed = function() edit:ClearFocus() end
+	return report
+end
+
+function ns.ShowReport(text)
+	if ns.InCombat() then return ns.log(L.COMBAT) end
+	reportText = tostring(text or (ns.Report and ns.Report()) or "")
+	buildReport()
+	report.edit:SetText(reportText)
+	UI.Show(report)
+	if UI.Current() ~= report then return end
+	scrollReport(0)
+	selectAll()
+end
+
+UI.Report = function() return report end

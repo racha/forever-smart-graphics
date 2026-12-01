@@ -52,7 +52,7 @@ local function stubNS(withSmart)
 		profileOrder = { "default", "p1" }, nextId = 2,
 		locations = { city = "p1" },
 		overrides = { ["map:84"] = { profile = "p1", name = "Stormwind City" } },
-		smart = { enabled = false, target = 60, scaleFloor = 0.6, goal = "balanced", pace = "balanced", goals = {}, learned = { city = { values = { RenderScale = 0.75 }, gains = { RenderScale = { ema = 5, n = 3 } }, t = 1700000000 } } },
+		smart = { enabled = false, measureOffered = true, target = 60, scaleFloor = 0.6, goal = "balanced", pace = "balanced", goals = {}, learned = { city = { values = { RenderScale = 0.75 }, gains = { RenderScale = { ema = 5, n = 3 } }, t = 1700000000 } } },
 		unsupported = { vrsValar = true },
 		limits = { shadowSoft = 0 },
 	}
@@ -221,10 +221,10 @@ local function stubNS(withSmart)
 				return true
 			end,
 			SetSuggest = function(on) call("SetSuggest", on) db.options.suggest = on end,
-			ApplyCombatCuts = function() call("ApplyCombatCuts") end,
-			DeferCombatCuts = function() call("DeferCombatCuts") end,
+			Cap = function() return not not db.smart.capAtTarget end,
+			SetCap = function(on) call("SetCap", on) db.smart.capAtTarget = on or nil end,
 			GOALS = {
-				{ key = "fps", name = "FPS", desc = "Holds the target first." },
+				{ key = "fps", name = "Performance", desc = "Holds your target first; trims effects early." },
 				{ key = "balanced", name = "Balanced", desc = "The best picture that holds the target." },
 				{ key = "fidelity", name = "Fidelity", desc = "The target is a minimum; spends headroom on looks." },
 			},
@@ -260,8 +260,15 @@ local function stubNS(withSmart)
 				cal.hint = "Walk around a city."
 			end,
 			Finish = function() call("CalFinish") cal.running = false return P.Create("Best for 60 FPS") end,
-			Stop = function() call("CalStop") cal.running = false end,
+			Stop = function() call("CalStop") cal.running, cal.measure = false, nil end,
 			State = function() return cal end,
+			-- Contract 1: the machine measurement, refused with ns.measureRefusal.
+			Measure = function()
+				call("Measure")
+				if ns.measureRefusal then return false, ns.measureRefusal end
+				cal.running, cal.measure = true, { index = 1, total = 12, cvar = "graphicsShadowQuality", label = "Shadow quality", seconds = 0 }
+				return true
+			end,
 		}
 	end
 	return ns
@@ -386,30 +393,34 @@ p1 = ns.db.profiles.p1.values
 main:Refresh()
 local smartRow = labelled(L.SMART)
 check(smartRow.region.hint:GetText() == L.SMART_HINT and not smartRow.region.control.check:IsShown(), "Smart mode off, with its hint")
-check(labelled(L.GOAL) == nil and labelled(L.PACE) == nil and page.goal and page.goal.label.font == "GameFontDisable", "Goal and Pace are greyed (not focus stops) while Smart is off")
+check(labelled(L.GOAL) == nil and labelled(L.PACE) == nil and page.goal and page.goal.label.font == "GameFontDisable" and page.pace.disabled and not page.pace.control:IsEnabled(), "Goal and the pace box are greyed (not focus stops) while Smart is off")
 main:Focus(labelled(L.TARGET))
 W.press(main, "PADDRIGHT")
 check(last(ns, "SetTarget")[2] == 65, "Target FPS steps by 5, Smart off too")
 labelled(L.SMART).region:Click()
 check(last(ns, "SetEnabled")[2] == true, "the Smart mode checkbox")
-check(labelled(L.GOAL) and labelled(L.PACE), "Goal and Pace come on with Smart")
-check(page.goal.desc:GetText() == "The best picture that holds the target." and page.pace.desc:GetText() == "Changes on the go with calm rules.", "each with its line")
-check(labelled(L.GOAL).tip.lines[2] == "FPS: Holds the target first.", "the tooltip lists every goal")
+check(labelled(L.GOAL) and labelled(L.PACE), "Goal and the pace box come on with Smart")
+check(page.goal.desc:GetText() == "The best picture that holds the target.", "the goal with its line")
+check(labelled(L.GOAL).tip.lines[2] == "Performance: Holds your target first; trims effects early.", "the tooltip lists every goal")
 labelled(L.GOAL).region:Click()
-check(listRows()[1].name:GetText() == "FPS" and listRows()[3].name:GetText() == "Fidelity", "Goal: FPS, Balanced, Fidelity")
+check(not (listRows()[4] and listRows()[4]:IsShown()) and listRows()[1].name:GetText() == "Performance" and listRows()[2].name:GetText() == "Balanced" and listRows()[3].name:GetText() == "Fidelity", "Goal: Performance, Balanced, Fidelity")
 listRows()[1]:Click()
 check(last(ns, "SetGoal")[2] == "fps", "Goal picks")
-labelled(L.PACE).region:Click()
-check(listRows()[1].name:GetText() == "Aggressive" and listRows()[3].name:GetText() == "Smooth", "Pace: Aggressive, Balanced, Smooth")
-listRows()[3]:Click()
-check(last(ns, "SetPace")[2] == "smooth", "Pace picks")
+local paceNode = labelled(L.PACE)
+check(paceNode.region == page.pace and page.pace.flowY > page.goal.flowY and not page.pace.control.check:IsShown() and paceNode.tip.title == L.PACE_SMOOTH and page.pace.hint:GetText() == L.PACE_SMOOTH and paceNode.tip.lines[1] == L.PACE_SMOOTH_TIP, "P1: the pace box in the Pace row's place, unticked at Balanced, its tip")
+check(not nodeWhere(function(n) return n.picker == "pace" end), "P1: no Pace dropdown")
+page.pace.control:Click()
+check(last(ns, "SetPace")[2] == "smooth" and page.pace.control.check:IsShown(), "P1: ticked is Smooth")
 main:Focus(labelled(L.PACE))
-W.press(main, "PADDLEFT")
-check(last(ns, "SetPace")[2] == "balanced", "pad: left steps the pace")
+W.press(main, "PAD1")
+check(last(ns, "SetPace")[2] == "balanced" and not page.pace.control.check:IsShown(), "P1: unticked is Balanced (pad)")
+ns.db.smart.pace = "aggressive"
+main:Refresh()
+check(not page.pace.control.check:IsShown(), "P1: Aggressive shows unticked")
 labelled(L.PACE).region:Click()
-listRows()[3]:Click()
+check(last(ns, "SetPace")[2] == "smooth", "P1: a click on the row ticks it")
 check(page.why:GetText():find("and Smart mode adjusts it to hold", 1, true), "the why sentence follows Smart")
-check(strip.smart.value:GetText() == "Holding · FPS · Smooth", "the strip: status, goal, pace: " .. strip.smart.value:GetText())
+check(strip.smart.value:GetText() == "Holding · Performance", "P1: the strip shows the status and the goal only: " .. strip.smart.value:GetText())
 check(page.summary:GetText():find("City", 1, true) and page.summary:GetText():find("1 specific place", 1, true), "by location summary: " .. page.summary:GetText())
 local summaryLines = {}
 for line in page.summary:GetText():gmatch("[^\n]+") do summaryLines[#summaryLines + 1] = line end
@@ -607,6 +618,12 @@ W.press(main, "PADDLEFT")
 check(last(ns, "Assign")[2] == "city", "left steps the profile")
 ns.db.smart.enabled = true
 main:Refresh()
+local perKindRow = labelled(L.COLUMN_STYLE)
+check(perKindRow and perKindRow.region.hint:GetText() == L.PER_KIND and perKindRow.tip.title == L.PER_KIND and perKindRow.region.flowY < labelled("City").region.flowY and not perKindRow.region.control.check:IsShown(), "P5: Different goal per kind of place above the table, unticked with no goal set")
+check(not labelled("City").region.second:IsShown() and not locPage.styleCaption:IsShown() and nodeWhere(function(n) return n.styleKey end) == nil, "P5: unticked, no Smart goal column")
+main:Focus(perKindRow)
+W.press(main, "PAD1")
+check(perKindRow.region.control.check:IsShown() and labelled("City").region.second:IsShown() and locPage.styleCaption:IsShown(), "P5: ticked, the column shows")
 local style = nodeWhere(function(n) return n.styleKey == "city" end)
 check(style and not labelled("City").region.second.off, "the goal column comes on with Smart")
 check(main.list and labelled("City").region:GetParent().styleCaption:GetText() == L.COLUMN_STYLE, "column caption Smart goal")
@@ -620,6 +637,17 @@ check(last(ns, "SetLocationGoal")[3] == nil, "Default clears it")
 main:Focus(labelled("Arena"))
 for _ = 1, 8 do W.press(main, "PADDRIGHT") end
 check(main.focus.styleKey == "arena" or main.focus.region == labelled("Arena").region, "right past the profile's end moves on to the style")
+ns.Smart.SetLocationGoal("city", "fidelity")
+ns.Smart.SetLocationGoal("raid", "fps")
+labelled(L.COLUMN_STYLE).region:Click()
+check(next(ns.db.smart.goals) == nil and not labelled("City").region.second:IsShown(), "P5: unticking clears every per-kind goal and hides the column")
+ns.Smart.SetLocationGoal("arena", "balanced")
+main:Refresh()
+check(labelled(L.COLUMN_STYLE).region.control.check:IsShown() and labelled("City").region.second:IsShown(), "P5: a per-kind goal set elsewhere shows it ticked")
+ns.Smart.SetLocationGoal("arena", nil)
+main:Refresh()
+labelled(L.COLUMN_STYLE).region:Click()
+check(labelled("City").region.second:IsShown() and next(ns.db.smart.goals) == nil, "P5: ticked again with no goal set, the column stays")
 local place = labelled("Stormwind City")
 check(place and place.region.remove:GetText() == L.REMOVE and not place.region.second, "a place row: profile and Remove, no style")
 main:Focus(place)
@@ -642,14 +670,14 @@ ns.db.smart.enabled = false
 
 -- Smart mode: switch, target, style with its line, floor; right now; learned and lagged folded.
 open("smart")
-check(labelled(L.START) == nil and buttonNode(L.START) == nil, "Find my best settings is not on this page")
+check(labelled(L.CALIBRATE) == nil, "Find my best settings is not on this page")
 local smartPage = labelled(L.SMART).region:GetParent()
 check(smartPage.intro:GetText() == L.SMART_INTRO and smartPage.offLine:IsShown(), "intro, and the off line while Smart is off")
 labelled(L.SMART).region:Click()
 check(last(ns, "SetEnabled")[2] == true and smartPage.lines[1]:GetText():find("Holding · 58 fps, target", 1, true), "right now: " .. smartPage.lines[1]:GetText())
-check(smartPage.lines[3]:GetText() == "Last change: Render scale 75% to 70%", "last change")
-check(smartPage.goal.desc:GetText() == "Holds the target first." and smartPage.pace.desc:GetText() == "Changes only when you enter a new area.", "goal and pace with their lines")
-check(smartPage.lines[1]:GetText():find("FPS · Smooth", 1, true), "right now names the goal and pace")
+check(smartPage.lines[4]:GetText() == "Last change: Render scale 75% to 70%", "last change")
+check(smartPage.goal.desc:GetText() == "Holds your target first; trims effects early." and smartPage.pace.control.check:IsShown() and smartPage.pace.flowY > smartPage.goal.flowY, "P1: goal with its line, the pace box ticked at Smooth")
+check(smartPage.lines[1]:GetText():find("Performance", 1, true) and not smartPage.lines[1]:GetText():find("Smooth", 1, true), "P1: right now names the goal only")
 ns.smartState = { status = "holding", fps = 74, target = 75, goal = 72, ceiling = 74 }
 W.advance(1.1)
 check(not smartPage.lines[1]:GetText():find("tops out", 1, true), "a ceiling Smart has not proved is not called the display's limit")
@@ -1101,7 +1129,6 @@ local function fireEveryKind()
 	ns.Fire("FSG_CHANGES", { source = "smart", reason = "smart", changes = { { cvar = "RenderScale", from = 0.8, to = 0.9 } } })
 	ns.Fire("FSG_SUGGEST", { key = "map:85/Valley of Strength", overrideKey = "map:85", name = "Orgrimmar", avg = 42, goal = 60 })
 	ns.Fire("FSG_PENDING", { values = { graphicsTextureResolution = 2 }, seconds = 10 })
-	ns.Fire("FSG_COMBAT_LOW", { fps = 48, goal = 75, cuts = { "graphicsShadowQuality" } })
 	ns.Fire("FSG_CHANGES", { source = "smart", reason = "after combat", changes = { { cvar = "RenderScale", from = 0.9, to = 0.8 } } })
 	ns.Fire("FSG_ADJUST", { running = true, key = "map:85", name = "Orgrimmar", seconds = 30, changes = {} })
 end
@@ -1115,13 +1142,12 @@ local function shownKinds()
 	table.sort(list)
 	return table.concat(list, ",")
 end
--- Smart's own kinds outnumber the three places, so the oldest of them (its run, hidden by the fight) gives way.
-for _, case in ipairs({ { "smartNotice", "adjust,combat,done" }, { "notifyProfile", "profile" }, { "suggest", "suggest" }, { "announce", "pending" } }) do
+for _, case in ipairs({ { "smartNotice", "adjust,done,smart" }, { "notifyProfile", "profile" }, { "suggest", "suggest" }, { "announce", "pending" } }) do
 	ns.db.options[case[1]] = true
 	fireEveryKind()
 	check(shownKinds() == case[2], case[1] .. " on shows only its own kinds: " .. shownKinds())
 	UI.Notify.Poll(GetTime() + 10)
-	for _, kind in ipairs({ "smart", "profile", "suggest", "pending", "combat", "done", "adjust" }) do UI.Notify.Hide(kind) end
+	for _, kind in ipairs({ "smart", "profile", "suggest", "pending", "done", "adjust" }) do UI.Notify.Hide(kind) end
 	ns.db.options[case[1]] = nil
 end
 ns.smartState = nil
@@ -1306,8 +1332,8 @@ check(act.sub:GetText() == "View distance 5 to 6   +4 more" and act.subIcon.atla
 check(act.third:GetText() == "75 / 75 fps |cff9e9e9e· " .. UI.SmartStyle() .. "|r" and act.item.shimmer, "fps against the target, the muted tag, the working line: " .. act.third:GetText())
 check(act.third.w >= act.third:GetStringWidth() and act.third.w <= 264 - 2 * 12, "the fps line is as wide as its words, not cut short")
 local goal0, pace0 = ns.db.smart.goal, ns.db.smart.pace
-ns.db.smart.goal, ns.db.smart.pace = "balanced", "balanced"
-check(UI.SmartStyle() == "Balanced", "the same goal and pace name shows once: " .. UI.SmartStyle())
+ns.db.smart.goal, ns.db.smart.pace = "fidelity", "smooth"
+check(UI.SmartStyle() == "Fidelity", "P1: the style tag is the goal only: " .. UI.SmartStyle())
 ns.db.smart.goal, ns.db.smart.pace = goal0, pace0
 local w0 = act.line[1].w
 W.advance(0.4)
@@ -1393,18 +1419,9 @@ ns.Fire("FSG_COMBAT_START")
 batch("smart", { { cvar = "RenderScale", from = 1, to = 0.95 } })
 check(not smartSlot(), "no activity notice in combat")
 ns.Fire("FSG_COMBAT_LOW", { fps = 48.2, goal = 75, cuts = { "graphicsShadowQuality", { cvar = "RenderScale" } } })
-local fight = slotOf("combat")
-check(fight and fight.text:GetText() == "Low FPS in this fight: 48 / 75" and fight.sub:GetText() == "Shadow quality, Render scale", "the combat notice with the proposed cuts")
-check(fight.buttons[1]:GetText() == L.LOWER_NOW and fight.buttons[2]:GetText() == L.AFTER_COMBAT, "Lower now and After combat")
-fight.buttons[1]:Click()
-check(last(ns, "ApplyCombatCuts") and not slotOf("combat"), "Lower now")
-ns.Fire("FSG_COMBAT_LOW", { fps = 48, goal = 75, cuts = { "graphicsShadowQuality" } })
-slotOf("combat").buttons[2]:Click()
-check(last(ns, "DeferCombatCuts") and not slotOf("combat"), "After combat")
-ns.Fire("FSG_COMBAT_LOW", { fps = 48, goal = 75, cuts = { "graphicsShadowQuality" } })
+check(not slotOf("combat"), "P2: no Low FPS in this fight notice")
 W.combat = false
 ns.Fire("FSG_COMBAT_END")
-check(not slotOf("combat"), "it hides when combat ends")
 batch("profile", { { cvar = "graphicsShadowQuality", from = 3, to = 2 }, { cvar = "RenderScale", from = 1, to = 0.9 } }, "after combat")
 check(slotOf("done") and slotOf("done").text:GetText() == "Applied after combat: 2 changes", "the after-combat summary")
 W.advance(5.5)
@@ -1840,13 +1857,357 @@ do
 	check(not slotOf("smart"), "W24c: and no summary follows")
 	ns.Fire("FSG_CHANGES", { reason = "after combat", source = "profile", changes = { { cvar = "RenderScale", from = 1, to = 0.9 } } })
 	check(slotOf("done") and slotOf("done").text:GetText() == "Applied after combat: 1 change", "plural: one change")
-	local many = { "graphicsShadowQuality", "RenderScale", "graphicsTextureResolution", "graphicsViewDistance", "groundEffectDensity", "shadowTextureSize" }
-	ns.Fire("FSG_COMBAT_LOW", { fps = 31, goal = 60, cuts = many })
-	check(slotOf("combat") and slotOf("combat").sub:GetText() == "Shadow quality +5", "a long cut list gives way to the first name and a count")
-	ns.Fire("FSG_COMBAT_END")
 	db.options.smartNotice, db.smart.enabled = nil, false
 	ns.Fire("FSG_PENDING", nil)
 	UI.Notify.Hide("done")
+end
+
+-- This round's pages (G1 to G5), with the other units' halves stubbed per their contracts.
+do
+	local db = ns.db
+	db.options.switching, db.smart.enabled, db.held, ns.pending, ns.adjust, ns.suggestion = true, true, nil, nil, nil, nil
+	ns.cal.running, ns.cal.measure = false, nil
+	local function smartPageNow()
+		for _, c in ipairs(main.scroll.children) do if c.lagFold then return c end end
+	end
+
+	-- G1: the frame-time line under the status, and the fight fps on a lagged place.
+	ns.smartState = { status = "holding", fps = 58, target = 60, low1 = 41.4, hitches = 3 }
+	UI.OpenPanel("smart")
+	local sp = smartPageNow()
+	check(sp.lines[2]:GetText() == "1% low 41 fps, 3 stutters per minute" and sp.lines[2]:IsShown() and sp.lines[2].flowY > sp.lines[1].flowY and sp.lines[2].flowY < sp.lines[4].flowY, "G1: the frame-time line under the status: " .. sp.lines[2]:GetText())
+	ns.smartState.hitches = 1
+	W.advance(1.1)
+	check(sp.lines[2]:GetText() == "1% low 41 fps, 1 stutter per minute", "G1: one stutter")
+	ns.smartState.hitches = 0.42
+	W.advance(1.1)
+	check(sp.lines[2]:GetText() == "1% low 41 fps, 0.4 stutters per minute", "G1: under 10 with one decimal: " .. sp.lines[2]:GetText())
+	ns.smartState.low1 = nil
+	main:Refresh()
+	check(sp.lines[2]:GetText() == "" and not sp.lines[2]:IsShown(), "G1: no line under a minute of numbers")
+	ns.areas[1].fightFps = 38.2
+	if not sp.lagFold.IsOpen() then sp.lagFold.Toggle() end
+	main:Refresh()
+	check(labelled("Orgrimmar").region.detail:GetText() == "avg 52 · low 31 fps · 40% under target · fights 38 fps", "G1: a lagged place with its fight fps: " .. labelled("Orgrimmar").region.detail:GetText())
+	check(#W.truncated() == 0, "G1: nothing cut: " .. table.concat(W.truncated(), "; "))
+	ns.areas[1].fightFps = nil
+	main:Refresh()
+	check(labelled("Orgrimmar").region.detail:GetText():find("fights -25%", 1, true), "G1: without fight fps the drop stays")
+
+	-- G4: the raid set note, and the calm wait in the status.
+	ns.smartState = { status = "holding", fps = 58, target = 60, raidSet = true, calm = true }
+	main:Refresh()
+	W.advance(1.1)
+	check(sp.raidNote:IsShown() and sp.raidNote:GetText() == L.RAID_SET_NOTE and sp.raidNote.flowY > sp.nowSection.flowY and sp.raidNote.flowY < sp.lines[1].flowY, "G4: the raid set note under Right now")
+	check(sp.lines[1]:GetText():find("^Waiting for you to stand still · 58 fps") and main.strip.smart.value:GetText():find("^Waiting for you to stand still"), "G4: the status while a raise waits: " .. sp.lines[1]:GetText())
+	ns.smartState = { status = "holding", fps = 58, target = 60 }
+	main:Refresh()
+	check(not sp.raidNote:IsShown() and sp.lines[1]:GetText():find("^Holding"), "G4: neither, as before")
+	db.smart.enabled = false
+	ns.smartState = { status = "off", raidSet = true }
+	main:Refresh()
+	check(not sp.raidNote:IsShown(), "G4: no note while Smart mode is off")
+	ns.smartState = nil
+
+	-- G3: Measure this machine: never measured, asks first, closes, refusal, measured, greyed while it runs.
+	ns.Smart.MeasuredAt = nil
+	main:Refresh()
+	local advancedNode = nodeWhere(function(n) return n.foldKey == "advanced" end)
+	check(advancedNode and not sp.measure:IsShown() and not sp.advancedFold.IsOpen() and sp.advancedFold.flowY > sp.lagFold.flowY, "P3: Measure sits in Advanced, the last fold, folded at first")
+	advancedNode.region:Click()
+	check(sp.measure:IsShown() and sp.measure.label:GetText() == L.MEASURE and sp.measure.button:GetText() == L.START and sp.measureLine:GetText() == L.MEASURE_NEVER and sp.measureLine.flowY > sp.measure.flowY and sp.measure.flowY > sp.advancedFold.flowY, "G3: the row, Start, the line under it")
+	local startNode = nodeWhere(function(n) return n.region == sp.measure.button end)
+	check(startNode and startNode.tip.title == L.MEASURE, "G3: Start is a focus stop for the pad and keyboard")
+	main:Focus(startNode)
+	W.press(main, "PAD1")
+	check(UI.DialogShown() and ForeverSmartGraphicsDialog.Text:GetText() == L.MEASURE_CONFIRM and not last(ns, "Measure"), "G3: Start asks first")
+	W.key(main, "ESCAPE")
+	check(not UI.DialogShown() and not last(ns, "Measure") and main:IsShown(), "G3: Esc cancels")
+	ns.measureRefusal = "FPS is at your frame cap (60). Turn the cap off for the measurement, or measure in a heavier place."
+	sp.measure.button:Click()
+	ForeverSmartGraphicsDialog.Button1:Click()
+	check(last(ns, "Measure") and main:IsShown() and sp.measureLine:GetText() == ns.measureRefusal, "G3: a refusal keeps the window and shows its reason")
+	ns.measureRefusal = nil
+	sp.measure:Click()
+	ForeverSmartGraphicsDialog.Button1:Click()
+	check(not main:IsShown() and UI.Current() == nil and ns.cal.running and ns.cal.measure, "G3: started, the window closes")
+	UI.OpenPanel("smart")
+	check(sp.measure.disabled and not sp.measure.button:IsEnabled() and nodeWhere(function(n) return n.region == sp.measure.button end) == nil, "G3: greyed while it runs")
+	ns.Calibrate.Stop()
+	ns.Calibrate.Start(60)
+	main:Refresh()
+	check(sp.measure.disabled, "G3: greyed while Find my best settings runs")
+	ns.Calibrate.Stop()
+	ns.Smart.MeasuredAt = function() return time() - 3 * 86400 - 5 end
+	main:Refresh()
+	check(not sp.measure.disabled and sp.measure.button:GetText() == L.MEASURE_AGAIN and sp.measureLine:GetText() == "Measured 3 days ago." and sp.measure.button.w >= #L.MEASURE_AGAIN * 6, "G3: measured: " .. sp.measureLine:GetText())
+	check(#W.truncated() == 0, "G3: nothing cut: " .. table.concat(W.truncated(), "; "))
+	ns.Smart.MeasuredAt = nil
+
+	-- G5: a measured cost says where it was measured.
+	UI.Folded["quality:p1"] = false
+	UI.OpenPanel("profile", "p1")
+	main:Focus(row("graphicsShadowQuality"))
+	check(tipLineOf("FPS impact: High (about 11% per step, measured on this computer)"), "G5: measured on this computer")
+	UI.CloseAll()
+
+	-- G2: the report window.
+	ns.Report = function() return "Forever Smart Graphics 1.0.0\nClient 1.60.1\nRender scale 80%" end
+	ns.ShowReport()
+	local rep = UI.Report()
+	local edit = rep.edit
+	check(rep:IsShown() and UI.Current() == rep and rep.NineSlice.Text:GetText() == L.REPORT_TITLE and edit:GetText() == ns.Report(), "G2: /fsg report shows ns.Report()'s text")
+	check(W.focus == edit and edit.highlighted and edit.highlighted[1] == 0 and edit.highlighted[2] == -1, "G2: focused with everything selected")
+	check(rep.hint:GetText() == L.REPORT_HINT and #W.truncated() == 0, "G2: the copy hint, nothing cut: " .. table.concat(W.truncated(), "; "))
+	edit:SetText("typed")
+	edit:Fire("OnTextChanged", true)
+	check(edit:GetText() == ns.Report(), "G2: read-only: typing puts the text back")
+	edit:Fire("OnEscapePressed")
+	check(not rep:IsShown() and UI.Current() == nil and W.focus == nil, "G2: Escape in the box closes and gives the keyboard back")
+	ns.ShowReport("custom text")
+	check(edit:GetText() == "custom text" and W.focus == edit, "G2: the text it is given")
+	rep.close:Click()
+	check(not rep:IsShown() and W.focus == nil, "G2: Close")
+	ns.ShowReport()
+	edit:ClearFocus()
+	W.key(rep, "ESCAPE")
+	check(not rep:IsShown(), "G2: Escape on the window closes it too")
+	ns.ShowReport()
+	W.press(rep, "PAD2")
+	check(not rep:IsShown() and W.focus == nil, "G2: B closes")
+	ns.ShowReport()
+	check(UI.Pad() and rep.focus and rep.focus.region == rep.scroll, "G2: the pad starts on the text")
+	W.press(rep, "PADDDOWN")
+	check(rep.focus and rep.focus.region == rep.close, "G2: down reaches Close once the text cannot scroll")
+	W.press(rep, "PADDUP")
+	check(rep.focus.region == rep.scroll, "G2: up goes back to the text")
+	W.press(rep, "PADDDOWN")
+	W.press(rep, "PAD1")
+	check(not rep:IsShown(), "G2: A on Close closes")
+	ns.ShowReport()
+	W.key(rep, "W")
+	check(rep.propagate == true, "G2: with the box unfocused, other keys stay the game's")
+	local long = {}
+	for i = 1, 60 do long[i] = "line " .. i end
+	ns.ShowReport(table.concat(long, "\n"))
+	rep:Focus(rep.nodes[1])
+	W.press(rep, "PADDDOWN")
+	check(rep.focus.region == rep.scroll and (rep.scroll.vscroll or 0) > 0 and rep.bar:IsShown(), "G2: long text scrolls with the D-pad before Close")
+	ns.Fire("FSG_COMBAT_START")
+	check(not rep:IsShown() and W.focus == nil and UI.Current() == nil, "G2: combat closes it and clears the focus")
+	W.combat = true
+	ns.ShowReport()
+	check(not rep:IsShown(), "G2: it does not open in combat")
+	W.combat = false
+	ns.Fire("FSG_COMBAT_END")
+	ns.Report = nil
+end
+
+-- Cap FPS at my target: a checkbox row under Target FPS on the Smart page and Overview; Eco is gone.
+do
+	local db = ns.db
+	db.options.switching, db.smart.enabled, db.smart.capAtTarget, db.held = true, true, nil, nil
+	UI.OpenPanel("smart")
+	local sp
+	for _, c in ipairs(main.scroll.children) do if c.lagFold then sp = c end end
+	local capNode = labelled(L.CAP_TARGET)
+	check(capNode and sp.cap.flowY > sp.target.flowY and sp.goal.flowY > sp.cap.flowY and not sp.cap.control.check:IsShown(), "cap: Smart page, right under Target FPS, off by default")
+	check(capNode.tip.title == L.CAP_TARGET and capNode.tip.lines[1] == L.CAP_TARGET_TIP, "cap: its tooltip")
+	capNode.region:Hover()
+	check(tipLineOf(L.CAP_TARGET_TIP), "cap: hover shows the tip")
+	capNode.region:Leave()
+	sp.cap.control:Click()
+	check(last(ns, "SetCap")[2] == true and sp.cap.control.check:IsShown(), "cap: a click on the box ticks it")
+	labelled(L.CAP_TARGET).region:Click()
+	check(last(ns, "SetCap")[2] == false and not sp.cap.control.check:IsShown(), "cap: a click on the row unticks it")
+	main:Focus(labelled(L.CAP_TARGET))
+	W.press(main, "PAD1")
+	check(last(ns, "SetCap")[2] == true, "cap: A on the pad")
+	main:Focus(labelled(L.CAP_TARGET))
+	W.key(main, "ENTER")
+	check(last(ns, "SetCap")[2] == false, "cap: Enter on the keyboard")
+	main:Focus(labelled(L.TARGET))
+	W.press(main, "PADDDOWN")
+	check(main.focus and main.focus.region == sp.cap, "cap: down from Target FPS")
+	check(#W.truncated() == 0, "cap: nothing cut on the Smart page: " .. table.concat(W.truncated(), "; "))
+
+	UI.OpenPanel("overview")
+	check(page.cap and page.cap.flowY > page.target.flowY and page.goal.flowY > page.cap.flowY and labelled(L.CAP_TARGET).tip.lines[1] == L.CAP_TARGET_TIP, "cap: Overview, under Target FPS, same tip")
+	page.cap.control:Click()
+	check(last(ns, "SetCap")[2] == true and page.cap.control.check:IsShown(), "cap: Overview's box")
+	main:Focus(labelled(L.CAP_TARGET))
+	W.press(main, "PAD1")
+	check(last(ns, "SetCap")[2] == false, "cap: Overview, A on the pad")
+	check(#W.truncated() == 0, "cap: nothing cut on Overview: " .. table.concat(W.truncated(), "; "))
+	db.options.switching = false
+	main:Refresh()
+	check(page.target.disabled and page.cap.disabled and not page.cap.control:IsEnabled() and labelled(L.CAP_TARGET) == nil, "cap: greyed with Target FPS")
+	db.options.switching = true
+	main:Refresh()
+	check(not page.cap.disabled and page.cap.control:IsEnabled() and labelled(L.CAP_TARGET), "cap: back with Target FPS")
+	UI.CloseAll()
+
+	for k, v in pairs(L) do check(not ("_" .. k .. "_"):find("_ECO_") and not (type(v) == "string" and v:find("%f[%a]Eco%f[%A]")), "no Eco in L: " .. k) end
+	local names = {}
+	for _, entry in ipairs(UI.SmartEntries("goal")) do names[#names + 1] = entry.name end
+	check(table.concat(names, ", ") == "Performance, Balanced, Fidelity", "the goal dropdowns (Smart page, Overview, Locations) list three: " .. table.concat(names, ", "))
+	for _, goal in ipairs(UI.SmartList("goal")) do check(goal.name ~= "Eco" and goal.name ~= "FPS", "no Eco or FPS goal name: " .. goal.name) end
+
+	-- A Smart without the cap switch: no row on either page.
+	local noCap = stubNS(true)
+	noCap.Smart.SetCap, noCap.Smart.Cap = nil, nil
+	local UI3 = load(noCap)
+	UI3.OpenPanel("smart")
+	local found, targets = false, 0
+	local function scan()
+		for _, node in ipairs(UI3.Main().nodes) do
+			local label = node.region.label and node.region.label:GetText()
+			if label == L.CAP_TARGET then found = true end
+			if label == L.TARGET then targets = targets + 1 end
+		end
+	end
+	scan()
+	UI3.OpenPanel("overview")
+	scan()
+	check(not found and targets == 2, "cap: no row without Smart.SetCap, Target FPS still on both pages")
+	UI3.CloseAll()
+end
+
+-- This round's beta fixes (P3 to P7), with Smart's and Engine's halves stubbed per their contracts.
+do
+	local db = ns.db
+	db.options.switching, db.held, ns.smartState = true, nil, nil
+	ns.cal.running, ns.cal.measure = false, nil
+	local function smartPageNow()
+		for _, c in ipairs(main.scroll.children) do if c.lagFold then return c end end
+	end
+	local function dialog() return ForeverSmartGraphicsDialog end
+	local function measures()
+		local n = 0
+		for _, c in ipairs(ns.calls) do if c[1] == "Measure" then n = n + 1 end end
+		return n
+	end
+
+	-- P3: Measure is offered once, the first time Smart mode is turned on from the window.
+	ns.Smart.MeasuredAt = nil
+	db.smart.enabled, db.smart.measureOffered = false, nil
+	UI.OpenPanel("smart")
+	local measured = measures()
+	labelled(L.SMART).region:Click()
+	check(UI.DialogShown() and dialog().Text:GetText() == L.MEASURE_CONFIRM and dialog().Button1:GetText() == L.START and dialog().Button2:GetText() == L.NOT_NOW and db.smart.measureOffered, "P3: turning Smart on offers Measure, Start / Not now")
+	dialog().Button2:Click()
+	check(not UI.DialogShown() and measures() == measured and main:IsShown(), "P3: Not now measures nothing")
+	labelled(L.SMART).region:Click()
+	labelled(L.SMART).region:Click()
+	check(not UI.DialogShown(), "P3: offered once only")
+	db.smart.enabled, db.smart.measureOffered = false, nil
+	UI.OpenPanel("overview")
+	page.smart:Click()
+	check(UI.DialogShown() and db.smart.measureOffered, "P3: Overview's switch offers it too")
+	dialog().Button1:Click()
+	check(measures() == measured + 1 and not main:IsShown() and ns.cal.measure, "P3: Start measures and closes the window")
+	ns.Calibrate.Stop()
+	db.smart.enabled, db.smart.measureOffered = false, nil
+	ns.Smart.MeasuredAt = function() return time() - 60 end
+	UI.OpenPanel("smart")
+	labelled(L.SMART).region:Click()
+	check(not UI.DialogShown() and not db.smart.measureOffered, "P3: a measured machine is not asked")
+	ns.Smart.MeasuredAt = nil
+	db.smart.measureOffered = true
+	UI.CloseAll()
+
+	-- P4: the plain status from Smart.StatusText everywhere it is shown; the raw word never.
+	db.smart.enabled, db.options.minimapFps = true, true
+	ns.smartState = { status = "holding", fps = 58, target = 60, calm = true }
+	ns.Smart.StatusText = function() return "Steady" end
+	UI.UpdateMinimapFps()
+	UI.OpenPanel("smart")
+	W.advance(1.1)
+	local sp = smartPageNow()
+	check(sp.lines[1]:GetText():find("^Steady · 58 fps") and main.strip.smart.value:GetText():find("^Steady"), "P4: the Smart page and the strip: " .. sp.lines[1]:GetText())
+	main.strip.smart:Hover()
+	check(tipLineOf("Status: Steady"), "P4: the strip's tooltip")
+	main.strip.smart:Leave()
+	local tip = readoutTip()
+	check(tip:find("Smart: Steady", 1, true) and not tip:find("holding", 1, true), "P4: the minimap tooltip: " .. tip)
+	ns.Smart.StatusText = nil
+	main:Refresh()
+	W.advance(1.1)
+	check(sp.lines[1]:GetText():find("^Waiting for you to stand still"), "P4: without StatusText, today's words")
+	ns.smartState = nil
+	UI.CloseAll()
+
+	-- P6: what limits fps here, and the busiest addons.
+	local asked
+	ns.Smart.Bottleneck = function() return ns.bottleneck end
+	ns.TopAddons = function(n)
+		asked = n
+		return ns.topAddons or {}
+	end
+	UI.OpenPanel("smart")
+	sp = smartPageNow()
+	local limitLine, addonsLine = sp.limitLines[1], sp.limitLines[2]
+	check(not limitLine:IsShown() and not addonsLine:IsShown(), "P6: nothing known, no line")
+	ns.bottleneck, ns.topAddons = { cpu = true, ceiling = 50 }, { { name = "Details", share = 12.4 }, { name = "WeakAuras", share = 6 } }
+	main:Refresh()
+	check(limitLine:IsShown() and limitLine:GetText() == L.LIMIT_CPU and limitLine.flowY > sp.nowSection.flowY and limitLine.flowY < sp.learnedFold.flowY, "P6: the processor line in Right now")
+	check(addonsLine:IsShown() and addonsLine:GetText() == "Busiest addons: Details 12%, WeakAuras 6%" and addonsLine.flowY > limitLine.flowY and asked == 3, "P6: the busiest addons under it: " .. addonsLine:GetText())
+	ns.bottleneck, ns.topAddons = { ceiling = 47.6 }, nil
+	main:Refresh()
+	check(limitLine:GetText() == "This place tops out around 48 fps." and not addonsLine:IsShown(), "P6: a place's ceiling, no addons line when the list is empty")
+	db.smart.enabled = false
+	main:Refresh()
+	check(limitLine:IsShown(), "P6: shown with Smart mode off too")
+	db.smart.enabled = true
+	UI.OpenPanel("overview")
+	local ov = page.limitLines[1]
+	check(ov:IsShown() and ov:GetText() == "This place tops out around 48 fps." and ov.flowY > page.pace.flowY and (not page.calibrate or ov.flowY < page.calibrate.flowY), "P6: Overview's Smart section")
+	ns.bottleneck = nil
+	main:Refresh()
+	check(not ov:IsShown(), "P6: Overview, nothing known")
+	ns.Smart.Bottleneck, ns.TopAddons = nil, nil
+	UI.CloseAll()
+
+	-- P7: hand the Raid and Battleground set to Smart mode, and give it back.
+	local Apply = ns.Apply
+	ns.smartState = { status = "holding", fps = 58, target = 60, raidSet = true }
+	UI.OpenPanel("smart")
+	sp = smartPageNow()
+	local raidButton = sp.raidButton.buttons[1]
+	check(sp.raidNote:IsShown() and sp.raidNote:GetText() == L.RAID_SET_NOTE and not sp.raidButton:IsShown(), "P7: without the handover, the note alone")
+	Apply.RaidSetHandedOver = function() return db.smart.raidSetWas == true end
+	Apply.HandOverRaidSet = function()
+		ns.calls[#ns.calls + 1] = { "HandOverRaidSet" }
+		db.smart.raidSetWas = true
+	end
+	Apply.GiveBackRaidSet = function()
+		ns.calls[#ns.calls + 1] = { "GiveBackRaidSet" }
+		db.smart.raidSetWas = nil
+	end
+	main:Refresh()
+	local handNode = nodeWhere(function(n) return n.region == raidButton end)
+	check(sp.raidButton:IsShown() and raidButton:GetText() == L.RAID_HANDOVER and sp.raidButton.flowY > sp.raidNote.flowY and sp.raidButton.flowY < sp.lines[1].flowY and handNode, "P7: Let Smart mode handle raids under the note, a focus stop")
+	raidButton:Click()
+	check(UI.DialogShown() and ForeverSmartGraphicsDialog.Text:GetText() == L.RAID_HANDOVER_CONFIRM, "P7: it asks first")
+	ForeverSmartGraphicsDialog.Button2:Click()
+	check(not db.smart.raidSetWas, "P7: Cancel keeps the set")
+	main:Focus(handNode)
+	W.press(main, "PAD1")
+	ForeverSmartGraphicsDialog.Button1:Click()
+	check(last(ns, "HandOverRaidSet") and sp.raidNote:GetText() == L.RAID_HANDED_NOTE and raidButton:GetText() == L.RAID_GIVE_BACK, "P7: handed over, the note and Give it back")
+	ns.smartState = { status = "holding", fps = 58, target = 60 }
+	main:Refresh()
+	check(sp.raidNote:IsShown() and raidButton:IsShown(), "P7: the handed-over note stays when the set no longer holds")
+	check(#W.truncated() == 0, "P7: nothing cut: " .. table.concat(W.truncated(), "; "))
+	raidButton:Click()
+	check(last(ns, "GiveBackRaidSet") and not db.smart.raidSetWas and not sp.raidNote:IsShown() and not sp.raidButton:IsShown(), "P7: Give it back")
+	db.smart.raidSetWas = true
+	db.smart.enabled = false
+	main:Refresh()
+	check(not sp.raidNote:IsShown() and not sp.raidButton:IsShown(), "P7: nothing while Smart mode is off")
+	db.smart.enabled, db.smart.raidSetWas = true, nil
+	Apply.RaidSetHandedOver, Apply.HandOverRaidSet, Apply.GiveBackRaidSet, ns.smartState = nil, nil, nil, nil
+	UI.CloseAll()
 end
 
 -- No Smart.lua: the Smart tab says so.

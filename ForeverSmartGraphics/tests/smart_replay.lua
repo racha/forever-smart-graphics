@@ -66,7 +66,8 @@ function GetRealZoneText() return place.zone end
 function GetSubZoneText() return "" end
 function GetZoneText() return place.zone end
 function UnitAffectingCombat() return W.combat end
-function GetUnitSpeed() return 0 end
+local moving = false
+function GetUnitSpeed() return moving and 7 or 0 end
 function GetMinRenderScale() return 0.33 end
 function GetMaxRenderScale() return 1 end
 function GetGraphicsCVarValueForQualityLevel(_, level) return math.floor(level / 2) end
@@ -105,7 +106,7 @@ fire("PLAYER_LOGIN")
 fire("PLAYER_ENTERING_WORLD", true, false)
 W.advance(2)
 local db = ns.db
-check(db and db.version == 1 and db.profiles.default, "db ready with Default")
+check(db and db.version == 2 and db.profiles.default, "db ready with Default")
 check(db.original.RenderScale == "0.75", "original captured")
 check(#writes == 0, "Default writes nothing at login (" .. #writes .. ")")
 check(ns.Location.Current().key == "city", "Thunder Bluff resting = city")
@@ -123,9 +124,12 @@ local function raw(load)
 	if num("ResampleQuality") <= 2 and num("RenderScale") < 1 then f = f * 1.03 end
 	return f
 end
+-- swing: a level that moves every 10 s within +-swing (the game's noise between windows); 0 = none.
+local swing, level = 0, 1
 local function run(seconds, load, dipEvery, dipTo)
 	for s = 1, seconds do
-		local fps = math.min(CEIL, raw(load)) + noise()
+		if swing > 0 and math.floor(W.clock) % 10 == 0 then level = 1 + noise() / 0.3 * swing end
+		local fps = math.min(CEIL, raw(load)) * level + noise()
 		if dipEvery and s % dipEvery < 3 then fps = dipTo end
 		W.fps = fps
 		W.advance(1, 1 / fps)
@@ -192,5 +196,87 @@ run(600, 100); since("10 min back")
 io.write("\nM2-S3 heavy 5 min (raw 50), then light again\n")
 run(300, 50); since("5 min heavy")
 run(1800, 100); since("30 min light")
+
+io.write("\nM2-S4 a dungeon whose fights run at 70% of its calm fps (raw 70 calm, 49 in a pull), two runs through a loading screen\n")
+local fightWrites = 0
+local function pull(seconds, load)
+	local n = #writes
+	W.combat = true
+	fire("PLAYER_REGEN_DISABLED")
+	local sum = 0
+	for s = 1, seconds do
+		local fps = raw(load) + noise()
+		sum = sum + fps
+		W.fps = fps
+		W.advance(1, 1 / fps)
+	end
+	W.combat = false
+	fire("PLAYER_REGEN_ENABLED")
+	fightWrites = fightWrites + #writes - n
+	return sum / seconds
+end
+for r = 1, 2 do
+	travel("party", "Deep Hold", 2000, 99)
+	local fights = {}
+	for p = 1, 3 do
+		run(60, 70)
+		fights[p] = string.format("%.0f", pull(40, 49))
+	end
+	run(60, 70)
+	local a = db.smart.areas["instance:99"]
+	io.write(string.format("   pulls at %s fps (target 75, line %.1f); fight position %s; writes in pulls %d\n", table.concat(fights, ", "), 75 * 0.93, tostring(a and a.fightPos), fightWrites))
+	since("run " .. r .. " (3 pulls)")
+	travel("none", nil, 1421, 0)
+	run(120, 100); since("outside after run " .. r)
+end
+
+io.write("\nM2-F10 two known zones side by side (A raw 67, about 2 rungs down; B raw 80, at the profile;\n" ..
+	"windows swing +-7%); the player crosses\n" ..
+	"between them every 30 to 90 s, moving: 15 minutes without combat, then 15 minutes with a 20 s pull at 80% (standing)\n" ..
+	"after each crossing, then 15 minutes standing still for the second half of each stay\n")
+swing = 0.07
+local hopZones = { { 1431, "Duskwood", 67 }, { 1433, "Redridge Mountains", 80 } }
+zone(1431, "Duskwood"); run(600, 67); since("A learned (10 min)", 0)
+zone(1433, "Redridge Mountains"); run(600, 80); since("B learned (10 min)", 0)
+local function hop(minutes, fights, stand)
+	local at, crossing, total, busy, trip = 1, 0, 0, 0, {}
+	local stop = W.clock + minutes * 60
+	while W.clock < stop do
+		at, crossing = 3 - at, crossing + 1
+		local z = hopZones[at]
+		local n = #writes
+		zone(z[1], z[2])
+		local stay = 30 + math.floor((noise() + 0.3) / 0.6 * 60)
+		moving = true
+		if fights then
+			run(5, z[3])
+			moving = false
+			pull(20, z[3] * 0.8)
+			moving = true
+			run(stay - 25, z[3])
+		elseif stand then
+			run(math.floor(stay / 2), z[3])
+			moving = false
+			run(stay - math.floor(stay / 2), z[3])
+		else
+			run(stay, z[3])
+		end
+		moving = false
+		local list = {}
+		for i = n + 1, #writes do list[#list + 1] = writes[i][1]:gsub("graphics", "") .. "=" .. tostring(writes[i][2]) end
+		total, busy = total + #list, busy + (#list > 0 and 1 or 0)
+		if crossing > 4 then trip[#trip + 1] = #list end
+		io.write(string.format("   %2d into %-18s %2d s, %d writes%s%s\n", crossing, z[2], stay, #list, #list > 0 and ": " or "", table.concat(list, ", ")))
+	end
+	mark = #writes
+	local after = 0
+	for _, k in ipairs(trip) do after = after + k end
+	io.write(string.format("   %d crossings, %d writes, %d crossings wrote, %d writes after the second round trip\n", crossing, total, busy, after))
+end
+fightWrites = 0
+hop(15, false)
+hop(15, true)
+hop(15, false, true)
+io.write(string.format("   writes in pulls %d\n", fightWrites))
 
 for _, line in ipairs(W.log) do if line:find("error") or line:find("skipped") then io.write("CHAT ERROR: " .. line .. "\n") end end

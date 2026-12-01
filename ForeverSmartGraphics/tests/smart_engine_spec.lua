@@ -44,14 +44,30 @@ local function withProfile(ns)
 	for cvar, value in pairs(PROFILE) do ns.Profiles.SetValue("default", cvar, value) end
 end
 
--- Eco through a real reload (Core's repair must keep the goal).
+-- Cap FPS at my target through a real reload (Core's repair must keep capAtTarget).
 do
 	local W, ns = new()
-	ns.Smart.SetGoal("eco")
-	ns.Smart.SetLocationGoal("raid", "eco")
+	ns.Smart.SetCap(true)
 	W.lines = {}
 	W, ns = reload(W)
-	waits("E1", "eco: the goal survives a reload", ns.db.smart.goal == "eco" and ns.db.smart.goals and ns.db.smart.goals.raid == "eco" and not W.said("repaired"), ns.db.smart.goal)
+	waits("E1", "cap: capAtTarget survives a reload", ns.db.smart.capAtTarget == true and ns.Smart.Cap() and not W.said("repaired"), ns.db.smart.capAtTarget)
+end
+
+-- A saved table with goal Eco (global and per location) loads as Performance with the cap on (Core's migration), and
+-- the player's own cap comes back when the box is unticked.
+do
+	local W, ns = new({ cvars = { useMaxFPS = "1", maxFPS = "73" } })
+	ns.Smart.SetTarget(60)
+	ns.Smart.SetEnabled(true)
+	ns.db.smart.goal, ns.db.smart.goals = "eco", { raid = "eco" }
+	ns.db.smart.capAtTarget = nil
+	W.lines = {}
+	W, ns = reload(W)
+	local smart = ns.db.smart
+	waits("E2", "eco: loads as Performance with the cap on", smart.goal == "fps" and smart.goals and smart.goals.raid == "fps" and smart.capAtTarget == true and not W.said("repaired"), tostring(smart.goal) .. " " .. tostring(smart.capAtTarget))
+	waits("E2", "eco: the cap applies after the load", smart.capAtTarget ~= true or (num(W, "maxFPS") == 60 and smart.ecoCap and smart.ecoCap.maxFPS == 73), num(W, "maxFPS"))
+	ns.Smart.SetCap(false)
+	waits("E2", "eco: the player's own cap back when unticked", num(W, "maxFPS") == 73 and num(W, "useMaxFPS") == 1 and smart.ecoCap == nil, num(W, "maxFPS"))
 end
 
 -- A confirmed ceiling through a real reload (Core's repair must keep confirmed).
@@ -113,7 +129,8 @@ do
 	check("background: alt-tabbed seconds cut nothing", W.cvars.RenderScale == rs and W.cvars.shadowSoft == soft, W.cvars.RenderScale)
 end
 
--- Raises between pulls: where fights run under the lowering line, the calm seconds between them raise nothing.
+-- Raises between pulls: where fights run under the lowering line, the calm seconds between them raise nothing above
+-- where the pulls started (fights that no setting speeds up get their own fight cut back, nothing more).
 do
 	local W, ns = new({ cvars = { useMaxFPS = "0" } })
 	withProfile(ns)
@@ -122,17 +139,62 @@ do
 	ns.Smart.SetTarget(60)
 	ns.Smart.SetEnabled(true)
 	play(W, 300, 40, { cap = 60 })
-	local raised = false
+	local raised, start = false, W.copy(W.cvars)
 	for _ = 1, 3 do
 		W.setCombat(true)
 		play(W, 120, 40, { fps = 35 })
 		W.setCombat(false)
 		W.run(1)
-		local before = W.copy(W.cvars)
 		play(W, 300, 70, { cap = 60 })
-		for cvar in pairs(PROFILE) do if num(W, cvar) > tonumber(before[cvar]) + 1e-6 then raised = true end end
+		for cvar in pairs(PROFILE) do if num(W, cvar) > tonumber(start[cvar]) + 1e-6 then raised = true end end
 	end
-	check("fights: no raise between slow pulls", not raised and num(W, "shadowSoft") == 0)
+	check("fights: no raise between slow pulls above where they started", not raised and num(W, "shadowSoft") == 0)
+end
+
+-- Zone entry in the loading frame: FSG_LOCATION may arrive while Smart still counts the loading screen (before its own
+-- PLAYER_ENTERING_WORLD). The zone's remembered position is written in that pass, the warm-up starts after it.
+do
+	local W, ns = new({ cvars = { useMaxFPS = "0" } })
+	withProfile(ns)
+	W.run(1)
+	ns.Smart.SetTarget(60)
+	ns.Smart.SetEnabled(true)
+	play(W, 30, 70)
+	ns.db.smart.areas["instance:99"] = { locKey = "dungeon", pos = 2, posAt = time() }
+	W.fire("PLAYER_LEAVING_WORLD")
+	W.instance = { "Deep Hold", "party", 1, "", 5, 0, false, 99 }
+	local prev, loc = ns.Location.Current(), ns.Location.Read()
+	local current = ns.Location.Current
+	ns.Location.Current = function() return loc end
+	local t0 = W.now
+	ns.Fire("FSG_LOCATION", loc, prev, true)
+	check("loading frame: the remembered position is written at once", W.now == t0 and num(W, "shadowSoft") == 0 and near(num(W, "RenderScale"), 0.95, 0.01), W.cvars.RenderScale)
+	W.fire("PLAYER_ENTERING_WORLD", false, false)
+	local n = #W.writes
+	play(W, 4, 70)
+	check("loading frame: the warm-up starts after it", ns.Smart.State().status == "warming" and #W.writes == n, ns.Smart.State().status)
+	ns.Location.Current = current
+end
+
+-- Behind a loading screen a zone's fight position applies when it is deeper than its remembered one, through the real
+-- Location and Apply in the loading frame.
+do
+	local W, ns = new({ cvars = { useMaxFPS = "0" } })
+	withProfile(ns)
+	W.run(1)
+	ns.Smart.SetTarget(60)
+	ns.Smart.SetEnabled(true)
+	play(W, 30, 70)
+	ns.db.smart.areas["instance:98"] = { locKey = "dungeon", pos = 0, posAt = time(), fightPos = 2, fightAt = time() }
+	W.fire("PLAYER_LEAVING_WORLD")
+	W.instance = { "Slow Hold", "party", 1, "", 5, 0, false, 98 }
+	local prev, loc = ns.Location.Current(), ns.Location.Read()
+	local current = ns.Location.Current
+	ns.Location.Current = function() return loc end
+	ns.Fire("FSG_LOCATION", loc, prev, true)
+	check("fight position: deeper than the remembered one, applied behind the loading screen", num(W, "shadowSoft") == 0 and near(num(W, "RenderScale"), 0.95, 0.01), W.cvars.RenderScale)
+	W.fire("PLAYER_ENTERING_WORLD", false, false)
+	ns.Location.Current = current
 end
 
 -- wow.lua takes print for the chat log.

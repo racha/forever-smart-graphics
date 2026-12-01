@@ -5,19 +5,26 @@
 -- API (ns.Smart):
 --   Enabled(), SetEnabled(on), SetTarget(fps) 20-240, SetFloor(scale) 0.33-1.0, SetScaleMax(scale) 1.0-2.0
 --   State()                 { status, fps, target, goal, ceiling, cap, pos, best, locKey, area = { key, name } | nil,
---                             goalKey, paceKey, style, last = { cvar, from, to, t } } (one reused table)
---                           goal = min(target, ceiling x 0.97); ceiling = the highest sustained fps (or maxFPS)
+--                             goalKey, paceKey, style, last = { cvar, from, to, t }, low1, hitches, raidSet, calm, capped }
+--                           (one reused table); goal = min(target, ceiling x 0.97); ceiling = the highest sustained fps
+--                           (or maxFPS); low1 = 1% low fps, hitches = frames over 50 ms per minute (nil under 60 s);
+--                           raidSet = the game's raid set limits Smart to render scale; calm = a raise waits for the
+--                           player to stand still; capped = our frame cap at the target is applied
 --                           status "off"|"warming"|"holding"|"holding (settling)"|"lowering"|"raising (testing)"|
---                           "at floor"|"best look at target"|"pre-adjusted"|"in combat"
---   Goal(locKey), SetGoal(name), SetLocationGoal(locKey, name | nil), GOALS { { key, name, desc }, ... }
+--                           "at floor"|"best look at target"|"pre-adjusted"|"in combat"; StatusText() the player's words
+--   Bottleneck()            nil | { cpu = true | nil, ceiling = fps | nil } the current zone's own limit (smart mode on or off)
+--   Goal(locKey), SetGoal(name), SetLocationGoal(locKey, name | nil), GOALS { { key, name, desc }, ... } (fps = Performance)
+--   SetCap(on), Cap()       Cap FPS at my target (any goal): the game's frame cap at the target while smart mode is on
 --   Pace(), SetPace(name), PACES { { key, name, desc }, ... }
---   CombatLow(), ApplyCombatCuts(), DeferCombatCuts()  the low-FPS notice of a fight and the player's buttons
 --   Ladder()                { { cvar, from, to }, ... } the rungs down from the profile for this place and goal
---   ResetLearning(locKey)   nil = every zone and the machine-wide gains
+--   ResetLearning(locKey)   nil = every zone and the machine-wide gains (measured ones too)
+--   Measure(cvar, gain)     one measured fps % for a step down on this machine -> true; Measured() { [cvar] = { gain, t } },
+--                           MeasuredAt() newest t | nil
 --   Adjust(locKey, values)  copy of values at this zone's rung position (Apply.Target calls it)
 --   SaveAsProfile(locKey, name) -> new profile id
---   Areas()                 { { key, name, locKey, fps, minFps, lagShare, seconds, combatDrop, learned, t }, ... } worst lag
---                           first; learned = the zone holds a settled position
+--   Areas()                 { { key, name, locKey, fps, minFps, lagShare, seconds, combatDrop, learned, t, hitches,
+--                           fightFps }, ... } worst lag first; learned = the zone holds a settled position; hitches per
+--                           minute; fightFps = median of its last fights of 15 s or more
 --   ForgetArea(key)
 --   Suggestion(), DismissSuggestion(key), SetSuggest(on)   the lag notice while smart mode is off
 --   AdjustPlace(key), AdjustState(), CancelAdjust()         one-place search down the ladder, saved as an override
@@ -25,7 +32,7 @@
 -- _Current(cvar), _Fail(cvar).
 -- A zone is Location.Current().overrideKey (map:<id> / instance:<id>); a subzone becomes its own zone only when its
 -- fps differs more than 15% from the zone's.
--- Messages: FSG_SMART(state), FSG_SUGGEST(suggestion), FSG_ADJUST(state), FSG_COMBAT_LOW(info | nil).
+-- Messages: FSG_SMART(state), FSG_SUGGEST(suggestion), FSG_ADJUST(state). Hears FSG_RAIDSET.
 local addonName, ns = ...
 
 local Smart = {}
@@ -36,11 +43,9 @@ local LOWER_AT, RAISE_AT = 0.93, 1.10
 -- Goal: what matters. Pace: how it moves (window, steps, dwell, settle, change budget per 10 min). Nothing changes in
 -- combat at any pace. regionOnly: decisions only in the window seconds after a zone's warm-up.
 local GOALS = {
-	fps = { name = "FPS", lowerAt = 0.97, raiseAt = 1.15, cpuFirst = true, lightMin = 0 },
+	fps = { name = "Performance", lowerAt = 0.97, raiseAt = 1.15, cpuFirst = true, lightMin = 0 },
 	balanced = { name = "Balanced", lowerAt = LOWER_AT, raiseAt = RAISE_AT, lightMin = 1 },
 	fidelity = { name = "Fidelity", lowerAt = 0.85, raiseAt = 1.05, lightMin = 1, minScale = 0.90 },
-	-- Eco: the frame cap at the target saves the GPU's idle time between frames; nothing ever goes above the profile.
-	eco = { name = "Eco", lowerAt = LOWER_AT, raiseAt = RAISE_AT, lightMin = 1, eco = true },
 }
 local PACES = {
 	aggressive = { name = "Aggressive", lowerN = 5, lowerDwell = 4, fastLower = 2, raiseDwell = 20, settle = 30, budget = 12 },
@@ -59,10 +64,9 @@ for goalKey, goal in pairs(GOALS) do
 	end
 end
 Smart.GOALS = {
-	{ key = "fps", name = "FPS", desc = "Holds your target first; trims effects early." },
+	{ key = "fps", name = "Performance", desc = "Holds your target first; trims effects early." },
 	{ key = "balanced", name = "Balanced", desc = "Best mix of looks and speed for your target." },
 	{ key = "fidelity", name = "Fidelity", desc = "Your target is a minimum; spends spare FPS on looks." },
-	{ key = "eco", name = "Eco", desc = "Saves battery: caps your FPS at the target and never spends spare FPS on looks." },
 }
 Smart.PACES = {
 	{ key = "aggressive", name = "Aggressive", desc = "Changes on the go and reacts fast." },
@@ -76,7 +80,7 @@ local TRACKS = {}
 -- scaled: only while render scale is under 1 (resample does nothing at full scale). "floor" = the scale floor.
 TRACKS.down = {
 	{ cvar = "shadowSoft", stop = 0 },
-	{ cvar = "RenderScale", stop = 0.90 },
+	{ cvar = "RenderScale", stop = 0.90, front = true },
 	{ cvar = "ResampleQuality", stop = 2, scaled = true },
 	{ cvar = "graphicsSSAO" },
 	{ cvar = "graphicsComputeEffects" },
@@ -88,7 +92,7 @@ TRACKS.down = {
 	{ cvar = "graphicsComputeEffects" },
 	{ cvar = "graphicsLightMode" },
 }
--- CPU levers (crowds, cities): first for the FPS goal or a zone proven CPU-bound, else after the pixel rungs.
+-- CPU levers (crowds, cities): first for the Performance goal or a zone proven CPU-bound, else after the pixel rungs.
 TRACKS.cpu = {
 	{ cvar = "graphicsSpellDensity" },
 	{ cvar = "graphicsParticleDensity", raidMin = 2 },
@@ -98,13 +102,16 @@ TRACKS.cpuSet = {}
 for _, e in ipairs(TRACKS.cpu) do TRACKS.cpuSet[e.cvar] = true end
 -- Two tracks. The cost track: the ladder below the profile and, while fps sits at the ceiling, the costly knobs above it
 -- (TRACKS.up, one probe each). The free track: the knobs measured at about 0% (shadow quality, view distance,
--- environment detail, depth effects, ground clutter, liquid detail, sun shafts), never lowered for load; raised to their
--- top in one batch at the ceiling, first; dropped back in one batch only when the cost track is at its floor and fps is
--- still short (first, in a CPU-bound zone).
+-- environment detail, depth effects, ground clutter, sun shafts), never lowered for load; raised to their top in one
+-- batch at the ceiling, first; dropped back in one batch only when the cost track is at its floor and fps is still short,
+-- or first in a zone that answered a render scale cut with nothing (CPU-bound). Liquid detail stays at the profile:
+-- each change stutters (up to 123 ms, probe P4) for no measured gain.
 TRACKS.up = { "RenderScale", "graphicsSSAO", "graphicsComputeEffects", "graphicsLightMode", "shadowSoft" }
-TRACKS.free = { "graphicsViewDistance", "graphicsShadowQuality", "graphicsEnvironmentDetail", "graphicsDepthEffects", "graphicsGroundClutter", "graphicsLiquidDetail", "sunShafts" }
--- Writes that stutter (probe P4: render scale ~130 ms, liquid detail up to 123 ms) cost 2 from the budget.
-TRACKS.hitchy = { RenderScale = true, graphicsLiquidDetail = true }
+TRACKS.free = { "graphicsViewDistance", "graphicsShadowQuality", "graphicsEnvironmentDetail", "graphicsDepthEffects", "graphicsGroundClutter", "sunShafts" }
+-- Writes that stutter (probe P4: render scale ~130 ms) cost 2 from the budget.
+TRACKS.hitchy = { RenderScale = true }
+-- Under the game's own Raid and Battleground graphics set the game renders from its raid values: only these move fps.
+TRACKS.raidSet = { RenderScale = true, ResampleQuality = true }
 -- SCALE_MAX is native (100%): resample only matters under it, and the up track passes it last (supersampling costs the
 -- most for its looks). The player's maximum (db.smart.scaleMax, up to 200%) caps Smart's own raises above it.
 local SCALE, LIGHT, SCALE_STEP, SCALE_MAX = "RenderScale", "graphicsLightMode", 0.05, 1.0
@@ -121,27 +128,56 @@ local HALF = SCALE_STEP / 2
 -- others) never does. Short = window median under goal x lowerAt with 70% of the window below.
 local MEASURE = { ceilMin = 60, ceilShare = 0.9, flat = 0.98, forget = 86400, goalShare = 0.97, atCeiling = 0.98, quiet = 3, hitch = 4, below = 0.7, binsPerFps = 2 }
 MEASURE.nearTarget, MEASURE.noGain, MEASURE.noLoss, MEASURE.judge, MEASURE.noGainCuts, MEASURE.over = 0.97, 2, 0.995, 4, 2, 1.05
+-- This machine measured (Smart.Measure): gains only order the cost rungs (a reading of about 1% is noise in game, so
+-- even 0% stays on the ladder, last); a free-track knob at 3% or more per step is a cost knob here, two steps down.
+MEASURE.notFree, MEASURE.notFreeSteps = 3, 2
+-- Frame times: every frame into a fixed histogram of whole fps (0 to 240; under 20 = a frame over 50 ms); a valid second
+-- rolls into halves of 150 valid seconds (the 1% low reads the last 150 to 300) and its slow frames into the 5-minute
+-- ring. Both need 60 valid seconds. A kept free batch is taken back when slow frames per minute double over the minute
+-- before it and reach 2.
+MEASURE.ftTop, MEASURE.slowFps, MEASURE.ftHalf, MEASURE.low, MEASURE.statMin, MEASURE.vetoBy, MEASURE.vetoMin = 240, 20, 150, 0.01, 60, 2, 2
 -- Decide: a probe raise is judged on the next 8 valid seconds; kept at 98% of before (at ceiling) or 103% of the goal.
 -- A reverted probe sets the zone's best; it opens again when the 60 s median moves 10% or after 24 h.
-local PROBE = { judge = 8, keepCeiling = 0.98, keepHeadroom = 1.03, drift = 0.10, driftN = 60, reopen = 86400, wait = 120, waitMax = 900 }
+local PROBE = { judge = 8, scaleJudge = 16, keepCeiling = 0.98, keepHeadroom = 1.03, drift = 0.10, driftN = 60, reopen = 86400, wait = 120, waitMax = 900 }
 -- A probe or a cut whose window median moved more than 10% the other way (the load changed) is dropped, not judged.
 -- Far short (over 10% under the goal): one batch of up to 4 rungs whose estimated gains cover the gap.
-PROBE.regime, PROBE.farShort, PROBE.batchMax, PROBE.cutForget = 0.10, 0.10, 4, 6 * 3600
+-- After a cut, far short with all of the last 5 seconds under the lowering line: the next decision uses those 5.
+PROBE.regime, PROBE.farShort, PROBE.batchMax, PROBE.cutForget, PROBE.fastN = 0.10, 0.10, 4, 6 * 3600, 5
 -- Change budget per 10 min (pace.budget) outside zone entry; hitchy writes at least 20 s apart; a cut within 3 min of a
 -- kept raise locks raises in that zone for 15 min, doubling up to 2 h.
 local CALM = { budgetWindow = 600, hitchGap = 20, flapWindow = 180, lockFirst = 900, lockMax = 7200 }
+-- A raise (a probe, the free batch up, the raise half of a zone entry without a loading screen) waits until the player
+-- has not moved for 2 s and is not flying or on a taxi, at most 3 minutes; what the game cannot tell does not wait. An
+-- ask more than 2 s after the last one starts a new wait. Cuts never wait.
+CALM.still, CALM.waitMax, CALM.askGap = 2, 180, 2
+-- A zone left within the last 10 minutes is entered with its cuts only: detail comes back through the normal raises, if
+-- the zone has room, after 2 minutes there.
+CALM.revisit, CALM.revisitHold = 600, 120
 -- Learn: only probes and A/B/A tests feed gains. A sample is clamped to 0..2.5x the prior; the estimate shrinks to the
 -- prior (5 virtual samples); learned gains reorder adjacent rungs only with 8 samples and a 50% difference.
 local LEARN = { capTimes = 2.5, shrink = 5, reorderN = 8, reorderBy = 1.5, alpha = 0.3, cpuLow = 2, cpuHigh = 4, cpuTests = 2 }
 -- Learning is passive: Smart never changes a setting only to learn. A sustained-load cut feeds half a sample (the median
 -- of the 8 valid seconds after against the trigger window); a reverted probe feeds its cost when fps came back within 3%.
-LEARN.stepWeight, LEARN.backWithin, LEARN.version, LEARN.prior = 0.5, 0.03, 3, 0.5
+LEARN.stepWeight, LEARN.backWithin, LEARN.version, LEARN.prior, LEARN.measuredN = 0.5, 0.03, 3, 0.5, 8
+-- Noise: each zone keeps the spread of its "before" windows (the two halves' medians apart, an EMA). A result within
+-- 1.5x that spread is unsure: a cut is not undone and counts for nothing (no zone limit, no CPU flag); a kept raise
+-- confirms no ceiling (so no double render scale step).
+LEARN.noiseTimes = 1.5
 local WARMUP, PRE_HOLD = 5, 5
 local LIMITS = { targetMin = 20, targetMax = 240, floorMin = 0.33, floorMax = 1.0, topMin = 1.0, topMax = 2.0 }
 -- Area fps EMAs move slowly (about 20 s) so one hitch or one good second doesn't redefine a place.
-local AREA = { alpha = 0.05, cap = 300, split = 0.15, subMin = 60, sep = " · " }
+local AREA = { alpha = 0.05, cap = 300, split = 0.15, subMin = 60, sep = " · ", subKeep = 16 }
 local DEFAULTS = { target = 60, scaleFloor = 0.75, scaleMax = 1.0 }
-local NOTICE = { fightAfter = 5, fightCuts = 3, smoothLow = 0.8, smoothAfter = 30 }
+local NOTICE = { smoothLow = 0.8, smoothAfter = 30 }
+-- Fight memory: a fight of 15 s or more (combat seconds outside loading and the background) is judged on its median; a
+-- zone keeps the medians of its last 5 such fights, and its fight position for a day.
+NOTICE.fightLong, NOTICE.fightKeep = 15, 5
+-- A slow fight deepens the fight position by at most 2 rungs; one of the next 2 fights there must be faster than it by
+-- half the added rungs' estimated gain and at least 2%, or the rungs it added go back (CPU ones excepted) and for a
+-- day only CPU rungs deepen this zone's fights.
+NOTICE.fightDeepen, NOTICE.fightChecks, NOTICE.fightHelpShare, NOTICE.fightHelpMin = 2, 2, 0.5, 2
+-- A boss (a fight inside an encounter) keeps its own position, used after a wipe for 10 minutes or until a kill.
+NOTICE.wipeFor = 600
 local SUGGEST = { after = 60, share = 0.7, below = 0.85, snooze = 7 * 86400 }
 local ADJ = { warm = 3, gap = 3, lower = 2, hold = 10, max = 90, away = 30 }
 
@@ -154,11 +190,14 @@ for i = 1, PROBE.driftN do scratch[i] = 0 end
 local longBin, hist, longN = {}, {}, 0
 for i = 1, LONG do longBin[i] = 0 end
 for i = 1, HIST_BINS do hist[i] = 0 end
+sampler.ftSec, sampler.ftCur, sampler.ftPrev, sampler.slow, sampler.ftCurN, sampler.ftPrevN, sampler.slowLast = {}, {}, {}, {}, 0, 0, 0
+for i = 1, MEASURE.ftTop + 1 do sampler.ftSec[i], sampler.ftCur[i], sampler.ftPrev[i] = 0, 0, 0 end
+for i = 1, LONG do sampler.slow[i] = 0 end
 local bucketNo, validFrom, quietUntil = 0, 0, 0
 local bucketHook
 
 local loading, pauseUntil, preUntil, lastFire, dirty = false, 0, 0, 0, false
-local calm = { lastChange = -math.huge, settleUntil = 0, recovering = false, regionUntil = 0, lowFor = 0, lastHitchy = -math.huge, driftN = 0 }
+local calm = { lastChange = -math.huge, settleUntil = 0, recovering = false, regionUntil = 0, lowFor = 0, lastHitchy = -math.huge, driftN = 0, enteredAt = -math.huge }
 local changeT, changeW = {}, {}
 for i = 1, 16 do changeT[i], changeW[i] = -math.huge, 0 end
 local changeNo = 0
@@ -170,7 +209,8 @@ local state = { status = "off", last = {} }
 local watchSeconds, watchBelow, watchSum = 0, 0, 0
 local asked, suggestion, held = {}, nil, nil
 local adjust, modeShown
-local fight = { low = 0, shown = false, defer = false }
+local fight = { hist = {}, n = 0 }
+for i = 1, HIST_BINS do fight.hist[i] = 0 end
 local probe = { active = false }
 -- The last sustained-load cut, judged on the 8 valid seconds after it.
 local learnStep = { active = false }
@@ -179,7 +219,7 @@ for i = 1, ADJ.hold do adjRing[i] = 0 end
 -- The ladder for the current base values and goal: built on demand, dropped when either changes.
 local ladder = { dirty = true, rungs = {}, ups = {}, bonus = {} }
 local baseVals
-local startSampler, refresh, areaEntry, applyCut, openRegion, offer, decide
+local startSampler, refresh, areaEntry, openRegion, offer, decide
 
 local function plain(v)
 	if ns.plain then return ns.plain(v) end
@@ -351,8 +391,8 @@ local function ceiling()
 	return nil
 end
 
--- While Eco holds the frame cap, fps sits at our own cap: that is not the display's limit.
-local function ecoHolds()
+-- While Cap FPS at my target holds the frame cap, fps sits at our own cap: that is not the display's limit.
+local function capHolds()
 	local smart = cfg()
 	return smart and type(smart.ecoCap) == "table"
 end
@@ -368,7 +408,7 @@ local function confirmCeiling()
 end
 
 local function updateCeiling()
-	if longN < MEASURE.ceilMin or ecoHolds() then return end
+	if longN < MEASURE.ceilMin or capHolds() then return end
 	local smart = cfg()
 	if not smart then return end
 	local top, mid = longPercentile(MEASURE.ceilShare), longPercentile(0.5)
@@ -417,6 +457,24 @@ local function window(n)
 	return scratch[math.floor((k + 1) / 2)], k
 end
 
+-- How far apart the medians of the newer and the older half of the last n valid seconds are, relative.
+function sampler.split(n)
+	local h, k, m1 = math.floor(n / 2), 0, nil
+	if h < 2 then return nil end
+	for b = bucketNo, math.max(validFrom + 1, bucketNo - RING + 1), -1 do
+		local i = slot(b)
+		if ringValid[i] == 1 then
+			k = k + 1
+			insert(k, ringFps[i])
+			if k == h and m1 then
+				local m2 = scratch[math.floor((h + 1) / 2)]
+				return math.abs(m1 - m2) / math.max(m1, m2, 1e-6)
+			end
+			if k == h then m1, k = scratch[math.floor((h + 1) / 2)], 0 end
+		end
+	end
+end
+
 -- How many of the k sorted window values are under line (call right after window()).
 local function countBelow(k, line)
 	local c = 0
@@ -425,6 +483,38 @@ local function countBelow(k, line)
 		c = c + 1
 	end
 	return c
+end
+
+-- Slow frames per minute over up to n valid seconds after bucket since, newest first, and how many seconds that was.
+function sampler.slowRate(since, n)
+	local k, sum = 0, 0
+	for b = bucketNo, math.max(since + 1, bucketNo - LONG + 1), -1 do
+		local j = (b - 1) % LONG + 1
+		if longBin[j] > 0 then
+			k, sum = k + 1, sum + sampler.slow[j]
+			if k == n then break end
+		end
+	end
+	return k > 0 and sum / k * 60 or 0, k
+end
+
+-- A second's frames: its slow frames into the ring, and into the 1% low halves when it is valid.
+function sampler.second(valid)
+	local ft, slow, top = sampler.ftSec, 0, MEASURE.ftTop + 1
+	for b = 1, MEASURE.slowFps do slow = slow + ft[b] end
+	sampler.slowLast = valid and slow or 0
+	sampler.slow[(bucketNo - 1) % LONG + 1] = sampler.slowLast
+	if not valid then
+		for b = 1, top do ft[b] = 0 end
+		return
+	end
+	local cur = sampler.ftCur
+	for b = 1, top do cur[b], ft[b] = cur[b] + ft[b], 0 end
+	sampler.ftCurN = sampler.ftCurN + 1
+	if sampler.ftCurN < MEASURE.ftHalf then return end
+	local prev = sampler.ftPrev
+	for b = 1, top do prev[b] = 0 end
+	sampler.ftPrev, sampler.ftCur, sampler.ftPrevN, sampler.ftCurN = cur, prev, sampler.ftCurN, 0
 end
 
 -- Median of the last n entries of the 5-minute ring (fps), for the drift check.
@@ -472,20 +562,21 @@ local function prior(cvar)
 	return tonumber(p) or LEARN.prior
 end
 
--- The learned estimate, shrunk toward the prior, and how many samples it has.
+-- The learned estimate, shrunk toward the prior, and how many samples it has; a measured gain stands as it is.
 local function estimate(cvar)
 	local smart = cfg()
 	local g = smart and smart.gains[cvar]
+	if type(g) == "table" and g.measured and tonumber(g.ema) then return g.ema, tonumber(g.n) or LEARN.measuredN end
 	local p = prior(cvar)
 	local n = g and tonumber(g.n) or 0
 	if n <= 0 then return p, 0 end
 	return (n * g.ema + LEARN.shrink * p) / (n + LEARN.shrink), n
 end
 
--- One sample from a probe or an A/B/A test, clamped to 0 .. 2.5x the prior.
+-- One sample from a probe or an A/B/A test, clamped to 0 .. 2.5x the prior. A measured gain is not moved by them.
 local function feed(cvar, gain, weight)
 	local smart = cfg()
-	if not (smart and cvar and gain) then return end
+	if not (smart and cvar and gain) or (type(smart.gains[cvar]) == "table" and smart.gains[cvar].measured) then return end
 	gain, weight = clamp(gain, 0, prior(cvar) * LEARN.capTimes), weight or 1
 	local g = smart.gains[cvar]
 	if not g then
@@ -524,24 +615,55 @@ local function zoneCpu()
 	return type(a) == "table" and recent(a.cpu)
 end
 
+-- The game's separate Raid and Battleground graphics set is the one in use here (the engine tells).
+function ladder.raidSet()
+	local Apply = ns.Apply
+	if not (Apply and Apply.RaidSet) then return false end
+	local ok, on = pcall(Apply.RaidSet)
+	return ok and on == true
+end
+
+-- false only when the game says this machine cannot take the value (Engine's Catalog.Supported).
+function ladder.supported(cvar, value)
+	local Catalog = ns.Catalog
+	if not Catalog.Supported then return true end
+	local ok, yes = pcall(Catalog.Supported, cvar, value)
+	return not (ok and yes == false)
+end
+
 local function buildLadder()
 	local Catalog = ns.Catalog
 	local m, raid, floor = activeMode(), currentLocKey() == "raid", scaleFloor()
+	local raidSet = ladder.raidSet()
 	local base = baseValues()
 	local v = {}
 	for cvar, value in pairs(base) do v[cvar] = value end
 	local rungs, ups, bonus = {}, {}, {}
-	local function add(list, cvar, to)
-		list[#list + 1] = { cvar = cvar, from = v[cvar], to = to }
-		v[cvar] = to
+	local smart = cfg()
+	local gains, measured = smart and smart.gains or {}, false
+	for _, g in pairs(gains) do if type(g) == "table" and g.measured then measured = true end end
+	local function measuredGain(cvar)
+		local g = measured and gains[cvar]
+		return type(g) == "table" and g.measured and tonumber(g.ema) or nil
 	end
-	local function run(e)
+	-- pin: keeps its place at the front when measured gains order the rest. A value this machine does not support is
+	-- passed over: the next step of that knob starts from the last value it supports.
+	local skipped = {}
+	local function add(list, cvar, to, pin)
+		if not ladder.supported(cvar, to) then
+			skipped[cvar], v[cvar] = skipped[cvar] or v[cvar], to
+			return
+		end
+		list[#list + 1] = { cvar = cvar, from = skipped[cvar] or v[cvar], to = to, pin = pin }
+		skipped[cvar], v[cvar] = nil, to
+	end
+	local function run(e, pin)
 		local cvar = e.cvar
 		local entry = Catalog.Get(cvar)
-		if not (isKnob(entry) and v[cvar] ~= nil) then return end
+		if not (isKnob(entry) and v[cvar] ~= nil) or (raidSet and not TRACKS.raidSet[cvar]) then return end
 		if cvar == SCALE then
 			local stop = e.stop == "floor" and floor or math.max(e.stop, floor)
-			while v[cvar] > stop + HALF do add(rungs, cvar, round2(math.max(stop, v[cvar] - SCALE_STEP))) end
+			while v[cvar] > stop + HALF do add(rungs, cvar, round2(math.max(stop, v[cvar] - SCALE_STEP)), e.front) end
 			return
 		end
 		if e.scaled and not (v[SCALE] and v[SCALE] < SCALE_MAX - HALF) then return end
@@ -549,37 +671,51 @@ local function buildLadder()
 		for _ = 1, e.n or (e.stop and 99) or 1 do
 			local nextValue = Catalog.Step(cvar, v[cvar], -1)
 			if not nextValue or nextValue < lowest - 1e-9 then return end
-			add(rungs, cvar, nextValue)
+			add(rungs, cvar, nextValue, pin)
 		end
 	end
 	-- A profile above native: that part goes first under load.
 	if v[SCALE] and v[SCALE] > SCALE_MAX + HALF and isKnob(Catalog.Get(SCALE)) then
-		while v[SCALE] > SCALE_MAX + HALF do add(rungs, SCALE, round2(math.max(SCALE_MAX, v[SCALE] - SCALE_STEP))) end
+		while v[SCALE] > SCALE_MAX + HALF do add(rungs, SCALE, round2(math.max(SCALE_MAX, v[SCALE] - SCALE_STEP)), true) end
 	end
 	local cpuFirst = m.cpuFirst or zoneCpu()
-	if cpuFirst then for _, e in ipairs(TRACKS.cpu) do run(e) end end
+	if cpuFirst then for _, e in ipairs(TRACKS.cpu) do run(e, true) end end
 	for _, e in ipairs(TRACKS.down) do run(e) end
 	if not cpuFirst then for _, e in ipairs(TRACKS.cpu) do run(e) end end
-	-- Learned gains only swap neighbours, and only with 8 samples each and a 50% difference.
-	for i = 1, #rungs - 1 do
-		local a, b = rungs[i], rungs[i + 1]
-		if a.cvar ~= b.cvar then
-			local ga, na = estimate(a.cvar)
-			local gb, nb = estimate(b.cvar)
-			if na >= LEARN.reorderN and nb >= LEARN.reorderN and gb > ga * LEARN.reorderBy then rungs[i], rungs[i + 1] = b, a end
+	for _, cvar in ipairs(TRACKS.free) do
+		local gain = measuredGain(cvar)
+		if gain and gain >= MEASURE.notFree then run({ cvar = cvar, n = MEASURE.notFreeSteps }) end
+	end
+	if measured then
+		-- This machine's gains per visual point order the unpinned rungs; one knob's rungs keep their order.
+		local keyed = {}
+		for i, r in ipairs(rungs) do keyed[i] = { r = r, i = i, k = r.pin and math.huge or estimate(r.cvar) / (Catalog.Get(r.cvar).visual or 1) } end
+		table.sort(keyed, function(x, y)
+			if x.k ~= y.k then return x.k > y.k end
+			return x.i < y.i
+		end)
+		for i, x in ipairs(keyed) do rungs[i] = x.r end
+	else
+		-- Learned gains only swap neighbours, and only with 8 samples each and a 50% difference.
+		for i = 1, #rungs - 1 do
+			local a, b = rungs[i], rungs[i + 1]
+			if a.cvar ~= b.cvar then
+				local ga, na = estimate(a.cvar)
+				local gb, nb = estimate(b.cvar)
+				if na >= LEARN.reorderN and nb >= LEARN.reorderN and gb > ga * LEARN.reorderBy then rungs[i], rungs[i + 1] = b, a end
+			end
 		end
 	end
-	if m.eco then return rungs, ups, bonus end
 	-- Above the profile, the costly knobs (probes at the ceiling): render scale to full, then SSAO, compute, lighting,
 	-- soft shadows last.
-	for cvar, value in pairs(base) do v[cvar] = value end
+	for cvar, value in pairs(base) do v[cvar], skipped[cvar] = value, nil end
 	local top = scaleTop()
 	local function scaleUp(to)
 		while v[SCALE] < to - HALF do add(ups, SCALE, round2(math.min(to, v[SCALE] + SCALE_STEP))) end
 	end
 	for _, cvar in ipairs(TRACKS.up) do
 		local entry = Catalog.Get(cvar)
-		if isKnob(entry) and v[cvar] ~= nil then
+		if isKnob(entry) and v[cvar] ~= nil and not (raidSet and not TRACKS.raidSet[cvar]) then
 			if cvar == SCALE then
 				scaleUp(math.min(SCALE_MAX, top))
 			else
@@ -595,18 +731,38 @@ local function buildLadder()
 	if isKnob(Catalog.Get(SCALE)) and v[SCALE] ~= nil then scaleUp(top) end
 	-- The free track: each zero-gain knob at its top, moved as one batch.
 	for _, cvar in ipairs(TRACKS.free) do
-		local entry = Catalog.Get(cvar)
-		if isKnob(entry) and base[cvar] ~= nil and entry.max and base[cvar] < entry.max - 1e-6 then bonus[#bonus + 1] = { cvar = cvar, from = base[cvar], to = entry.max } end
+		local entry, gain = Catalog.Get(cvar), measuredGain(cvar)
+		local free = not (raidSet or (gain and gain >= MEASURE.notFree))
+		if free and isKnob(entry) and base[cvar] ~= nil and entry.max and base[cvar] < entry.max - 1e-6 and ladder.supported(cvar, entry.max) then bonus[#bonus + 1] = { cvar = cvar, from = base[cvar], to = entry.max } end
 	end
 	return rungs, ups, bonus
 end
 
 local function theLadder()
-	if ladder.dirty then
-		ladder.rungs, ladder.ups, ladder.bonus = buildLadder()
-		ladder.dirty = false
+	if not ladder.dirty then return ladder.rungs, ladder.ups, ladder.bonus end
+	ladder.rungs, ladder.ups, ladder.bonus = buildLadder()
+	ladder.dirty = false
+	local h = #ladder.rungs
+	for _, list in ipairs({ ladder.rungs, ladder.ups }) do
+		for _, r in ipairs(list) do
+			local key = r.cvar .. r.to
+			for i = 1, #key do h = (h * 31 + key:byte(i)) % 2147483647 end
+		end
 	end
+	ladder.order = h
 	return ladder.rungs, ladder.ups, ladder.bonus
+end
+
+-- A zone's positions count rungs into the ladder they were taken in (its order, a hash). A ladder in another order
+-- (a measurement, the CPU flag, the goal, the raid set, the render scale range) would read them as other settings:
+-- they go, and the zone learns again. Before any zone's position is read or written.
+function ladder.fits(a)
+	if type(a) ~= "table" then return end
+	theLadder()
+	if a.order == ladder.order then return end
+	if a.order then a.pos, a.fightPos, a.fightAt, a.bossPos, a.best, a.bestAt, a.settledFps = nil, nil, nil, nil, nil, nil, nil end
+	if a.order then a.fightCheck, a.fightGive = nil, nil end
+	a.order = ladder.order
 end
 
 local function dirtyLadder(newBase)
@@ -737,12 +893,58 @@ end
 
 -- A zone's remembered position: a cut position older than 6 hours is stale (the load it answered is gone); a zone
 -- never visited starts at the profile, with the free track as it is (it costs nothing, and moving it stutters).
--- -> position, free track up.
-local function zonePos(a)
+-- Moving, flying or on a taxi as the game tells it (each guarded; the moving events count too).
+function calm.still(t)
+	local moving = calm.moving
+	if GetUnitSpeed then
+		local ok, speed = pcall(GetUnitSpeed, "player")
+		speed = ok and tonumber(plain(speed))
+		if speed and speed > 0 then moving = true end
+	end
+	local okFly, flying, okTaxi, taxi = false, nil, false, nil
+	if IsFlying then okFly, flying = pcall(IsFlying, "player") end
+	if UnitOnTaxi then okTaxi, taxi = pcall(UnitOnTaxi, "player") end
+	if (okFly and plain(flying)) or (okTaxi and plain(taxi)) then moving = true end
+	if moving then calm.movedAt = t end
+	return t - (calm.movedAt or -math.huge) >= CALM.still
+end
+
+-- -> true when a raise may go now; while one waits State().calm is true.
+function calm.mayRaise(t)
+	if not calm.waitAt or t - calm.waitAt > CALM.askGap then calm.waitSince = t end
+	if calm.still(t) or t - calm.waitSince >= CALM.waitMax then
+		calm.waitSince, calm.waitAt = nil, nil
+		return true
+	end
+	calm.waitAt = t
+	return false
+end
+
+-- The zone's noise (the spread of its "before" windows) and whether a gain in % is within it.
+function calm.noteSpread(n)
+	local a, d = areaEntry(), sampler.split(n)
+	if a and d then a.spread = ema(tonumber(a.spread), d, LEARN.alpha) end
+end
+
+function calm.noise()
+	local a = areaEntry()
+	return (a and tonumber(a.spread) or 0) * LEARN.noiseTimes
+end
+
+function calm.unsure(gain) return math.abs(gain) < calm.noise() * 100 end
+
+-- In or just after a loading screen: Location may announce the place before or after this file hears
+-- PLAYER_ENTERING_WORLD.
+function calm.screen() return loading or now() - calm.enteredAt < MEASURE.quiet end
+
+-- Behind a loading screen (deep) the zone's fight position applies when it is deeper. -> position, free track up.
+local function zonePos(a, deep)
+	ladder.fits(a)
 	local pos = type(a) == "table" and tonumber(a.pos)
-	if not pos then return nil end
+	local fightPos = deep and type(a) == "table" and recent(a.fightAt) and tonumber(a.fightPos)
+	if not pos then return fightPos or nil, fightPos and a.free end
 	if pos > 0 and time() - (tonumber(a.posAt) or tonumber(a.t) or 0) > PROBE.cutForget then pos = 0 end
-	return pos, a.free
+	return fightPos and math.max(pos, fightPos) or pos, a.free
 end
 
 function areaEntry()
@@ -763,6 +965,7 @@ local function updateArea(fps, goal)
 	if not a then return end
 	a.fps, a.minFps = ema(a.fps, fps, AREA.alpha), math.min(a.minFps or fps, fps)
 	a.seconds = (a.seconds or 0) + 1
+	if ringValid[slot(bucketNo)] == 1 then a.slowN, a.slowS = (a.slowN or 0) + sampler.slowLast, (a.slowS or 0) + 1 end
 	if fps < goal * LOWER_AT then a.below = (a.below or 0) + 1 end
 	if inCombat() then a.combatFps = ema(a.combatFps, fps, AREA.alpha) else a.calmFps = ema(a.calmFps, fps, AREA.alpha) end
 	a.t = time()
@@ -786,16 +989,35 @@ end
 
 local function rememberPos(a)
 	a = a or areaEntry()
+	ladder.fits(a)
 	if a then a.pos, a.free, a.posAt = posNow(), freeOn(), time() end
 end
 
 -- Writes ----------------------------------------------------------------------------------------------------------
 
 -- One write through Apply. Held in combat by Apply ("combat"), which is not a failure.
+-- FidelityFX sharpness follows Smart's render scale: one 0.1 step sharper (lower; the game's menu shows it reversed)
+-- per 10% under the profile's scale (at most full), down to 0; the profile's own value at the profile's scale. Not
+-- with Point resampling. -> value or nil.
+ladder.sharp = "ResampleSharpness"
+function ladder.sharpFor(scale, quality, base, top)
+	scale, quality, base, top = tonumber(scale), tonumber(quality), tonumber(base), math.min(tonumber(top) or SCALE_MAX, SCALE_MAX)
+	if not (scale and base) or not (ns.Catalog and ns.Catalog.Get and ns.Catalog.Get(ladder.sharp)) then return nil end
+	if scale >= top - HALF or quality == 0 then return base end
+	return math.max(0, math.floor((base - math.floor((top - scale) * 10 + 1e-6) * 0.1) * 10 + 0.5) / 10)
+end
+
 local function put(cvar, to, reason)
 	local Apply = ns.Apply
 	if not (Apply and Apply.Write) then return false end
 	local ok, written, why = pcall(Apply.Write, cvar, to, reason)
+	if ok and written and cvar == SCALE then
+		local original = type(ns.db) == "table" and type(ns.db.original) == "table" and ns.db.original[ladder.sharp]
+		local base = baseValues()
+		local want = ladder.sharpFor(to, current("ResampleQuality"), base[ladder.sharp] or original, base[SCALE])
+		local v = current(ladder.sharp)
+		if want and v and math.abs(v - want) > 0.05 then pcall(Apply.Write, ladder.sharp, want, reason) end
+	end
 	if ok and written then return true end
 	if not (ok and why == "combat") then failed[cvar] = true end
 	return false
@@ -860,16 +1082,40 @@ local function writeBatch(list, t)
 	return n
 end
 
--- A zone's position in one batch (zone entry): outside the budget, one stutter for all of it.
-local function applyPos(pos, free)
-	local want = valuesAt(pos, free, {})
-	local n = 0
+-- A zone the player left within the last 10 minutes (not behind a loading screen).
+function ladder.revisit(a)
+	return type(a) == "table" and not calm.screen() and time() - (tonumber(a.leftAt) or -math.huge) < CALM.revisit
+end
+
+-- The settings in force already match these values within one render scale rung, nothing else differing.
+function ladder.near(want)
 	for cvar, value in pairs(want) do
 		local v = current(cvar)
-		if usable(cvar) and v ~= nil and not same(cvar, v, value) and write(cvar, v, value) then n = n + 1 end
+		if v ~= nil and usable(cvar) and not same(cvar, v, value) and not (cvar == SCALE and math.abs(v - value) <= SCALE_STEP + 1e-6) then return false end
 	end
+	return true
+end
+
+-- A zone's position in one batch (zone entry): outside the budget, one stutter for all of it. Without a loading screen
+-- the raises in it wait for a calm moment (calm.held, written by decide).
+local function applyPos(pos, free, cutsOnly)
+	local want = valuesAt(pos, free, {})
+	if ladder.near(want) then return 0 end
+	local n, t = 0, now()
+	local wait = not calm.screen() and not calm.still(t)
+	calm.held = nil
+	for cvar, value in pairs(want) do
+		local v = current(cvar)
+		if usable(cvar) and v ~= nil and not same(cvar, v, value) and not (cutsOnly and value > v) then
+			if wait and value > v then
+				calm.held = { pos = pos, free = free }
+			elseif write(cvar, v, value) then
+				n = n + 1
+			end
+		end
+	end
+	if calm.held then calm.mayRaise(t) end
 	if n == 0 then return 0 end
-	local t = now()
 	calm.lastChange, preUntil, pauseUntil, validFrom = t, t + PRE_HOLD, t + WARMUP, bucketNo
 	state.status = "pre-adjusted"
 	notify()
@@ -900,9 +1146,11 @@ end
 local function enterArea()
 	local key, name = computeArea()
 	if not key or key == areaKey then return false end
+	local smart, left = cfg(), areaEntry()
+	if left then left.leftAt = time() end
 	areaKey, areaName, area = key, name, nil
-	probe.active, learnStep.active = false, false
-	calm.driftN = 0
+	probe.active, learnStep.active, calm.veto, calm.wipe, calm.held = false, false, nil, nil, nil
+	calm.driftN, calm.cutHere = 0, false
 	validFrom = bucketNo
 	markQuiet()
 	openRegion()
@@ -911,46 +1159,17 @@ local function enterArea()
 	areaInfo.key, areaInfo.name = key, name
 	dirtyLadder()
 	if not canAct() or inCombat() or elsewhere() then return false end
-	local smart = cfg()
-	local pos, free = zonePos(smart.areas[key])
-	if not pos then pos, free = zonePos(key:match("^(.-)/") and smart.areas[key:match("^(.-)/")]) end
+	local deep = calm.screen()
+	local pos, free = zonePos(smart.areas[key], deep)
+	if not pos then pos, free = zonePos(key:match("^(.-)/") and smart.areas[key:match("^(.-)/")], deep) end
 	if not pos then pos, free = 0, freeOn() end
-	local n = applyPos(pos, free)
+	local cutsOnly = ladder.revisit(smart.areas[key])
+	if cutsOnly then calm.settleUntil = math.max(calm.settleUntil, now() + CALM.revisitHold) end
+	local n = applyPos(pos, free, cutsOnly)
 	local a = areaEntry()
 	if a and a.pos == nil then a.pos, a.free = pos, free end
 	if n == 0 then pauseUntil = math.max(pauseUntil, now() + WARMUP) end
 	return n > 0
-end
-
--- Combat ----------------------------------------------------------------------------------------------------------
-
--- The next rungs down, worked out on simulated values: at most n.
-local function wouldCut(n)
-	local cuts = {}
-	for _ = 1, n do
-		local cvar, from, to = pickLower()
-		if not cvar then break end
-		cuts[#cuts + 1] = { cvar = cvar, from = from, to = to }
-		shadow[cvar] = to
-	end
-	for k in pairs(shadow) do shadow[k] = nil end
-	return cuts
-end
-
--- In combat nothing changes. After 5 s under the lowering line the player gets one notice per fight with the rungs
--- this mode would take; only their button applies them.
-local function watchFight(m, goal)
-	setStatus("in combat")
-	if fight.shown then return end
-	local fps = ringFps[slot(bucketNo)]
-	fight.low = fps < goal * m.lowerAt and fight.low + 1 or 0
-	if fight.low < NOTICE.fightAfter then return end
-	local cuts = wouldCut(NOTICE.fightCuts)
-	if #cuts == 0 then return end
-	local sum = 0
-	for b = bucketNo - NOTICE.fightAfter + 1, bucketNo do sum = sum + ringFps[slot(b)] end
-	fight.shown, fight.fps, fight.goal, fight.cuts = true, math.floor(sum / NOTICE.fightAfter + 0.5), goal, cuts
-	if ns.Fire then ns.Fire("FSG_COMBAT_LOW", Smart.CombatLow()) end
 end
 
 -- Decide ----------------------------------------------------------------------------------------------------------
@@ -965,6 +1184,7 @@ local function finishStep(after)
 	-- The load changed while it was pending (fps fell, or rose far past what the cut can give): not judged.
 	if after < before * (1 - PROBE.regime) or gain > math.max(PROBE.regime * 100, expect * LEARN.capTimes) then return end
 	local a, only = areaEntry(), #list == 1 and list[1].cvar
+	if calm.unsure(gain) then return end
 	if a and only == SCALE then
 		if gain > LEARN.cpuHigh then
 			a.cpu, a.cpuLow = nil, 0
@@ -979,7 +1199,8 @@ local function finishStep(after)
 		for i = #list, 1, -1 do back[#back + 1] = { cvar = list[i].cvar, from = list[i].to, to = list[i].from } end
 		writeBatch(back, now())
 		a.noGain = (a.noGain or 0) + 1
-		if a.noGain >= MEASURE.noGainCuts then a.ceiling, a.noGain = { fps = before, t = time() }, nil end
+		-- Under the raid set the other settings change nothing: no zone limit is learned from it.
+		if a.noGain >= MEASURE.noGainCuts and not ladder.raidSet() then a.ceiling, a.noGain = { fps = before, t = time() }, nil end
 		if ns.debug then ns.debug("smart cut gained %.1f%%, undone", gain) end
 		return
 	end
@@ -988,14 +1209,13 @@ local function finishStep(after)
 end
 
 -- The next n cost-track rungs down, worked out on simulated values; with need (a % to cover) it stops once the summed
--- estimates reach it. A stutter rung that may not go yet ends the list; with atProfile, so does a cut below the profile.
-local function nextCuts(n, need, t, atProfile)
+-- estimates reach it. A stutter rung that may not go yet ends the list.
+local function nextCuts(n, need, t)
 	local list, sum = {}, 0
 	for _ = 1, n do
 		local cvar, from, to = pickLower()
 		if not cvar then break end
 		if TRACKS.hitchy[cvar] and t - calm.lastHitchy < CALM.hitchGap then break end
-		if atProfile and to < (baseValues()[cvar] or to) - tol(cvar) then break end
 		list[#list + 1] = { cvar = cvar, from = from, to = to }
 		shadow[cvar] = to
 		sum = sum + estimate(cvar)
@@ -1020,6 +1240,100 @@ local function nextRaises(room)
 	return list
 end
 
+-- Fight memory: the median of a fight of 15 s or more. Under the lowering line the zone's fight position becomes the
+-- position now plus the rungs whose estimates cover the gap (only CPU rungs in a CPU-bound zone); a fight still 3% over
+-- the goal without the last rung's estimated gain gives that rung back (with less, every other fight would be slow).
+-- Nothing is written here: the batch waits for the warm-up after the fight.
+function fight.learn()
+	local n = fight.n
+	local a = n >= NOTICE.fightLong and areaEntry()
+	if not a then return end
+	local want, seen, med = math.ceil(n / 2), 0, 0
+	for b = 1, HIST_BINS do
+		seen = seen + fight.hist[b]
+		if seen >= want then
+			med = b / MEASURE.binsPerFps
+			break
+		end
+	end
+	if fight.boss then return fight.learnBoss(a, med) end
+	if type(a.fights) ~= "table" then a.fights = {} end
+	table.insert(a.fights, 1, med)
+	a.fights[NOTICE.fightKeep + 1] = nil
+	ladder.fits(a)
+	if not recent(a.fightAt) then a.fightPos = nil end
+	local goal, fightPos = goalAndCap(), tonumber(a.fightPos)
+	local rungs, ups = theLadder()
+	local last = fightPos and (fightPos > 0 and rungs[fightPos] or ups[1 - fightPos])
+	local check, at = a.fightCheck, posNow()
+	if type(check) == "table" and at >= (tonumber(check.pos) or math.huge) then
+		check.n, check.best = (check.n or 0) + 1, math.max(tonumber(check.best) or 0, med)
+		if check.best >= (tonumber(check.med) or 0) * (1 + (tonumber(check.bar) or NOTICE.fightHelpMin) / 100) then
+			a.fightCheck = nil
+		elseif check.n >= NOTICE.fightChecks then
+			return fight.giveBack(a, check)
+		else
+			return
+		end
+	end
+	if med < goal * activeMode().lowerAt then
+		local base, cpu, steps = baseValues(), zoneCpu() or recent(a.fightCpu), 0
+		for _, c in ipairs(nextCuts(NOTICE.fightDeepen, (goal / med - 1) * 100, math.huge)) do
+			if cpu and not TRACKS.cpuSet[c.cvar] and c.to < (base[c.cvar] or c.to) - tol(c.cvar) then break end
+			steps = steps + 1
+		end
+		local new = math.max(fightPos or -math.huge, at + steps)
+		if new > (fightPos or -math.huge) and steps > 0 then
+			local gain = 0
+			for i = math.max(at, fightPos or at) + 1, new do gain = gain + (rungs[i] and estimate(rungs[i].cvar) or 0) end
+			local bar = math.max(NOTICE.fightHelpMin, gain * NOTICE.fightHelpShare)
+			a.fightCheck = { med = med, pos = new, at = at, old = fightPos, bar = bar }
+		end
+		a.fightPos, a.fightAt = new, time()
+	elseif fightPos and med * (1 - (last and estimate(last.cvar) or 0) / 100) >= goal * PROBE.keepHeadroom then
+		a.fightPos, a.fightAt = fightPos - 1, time()
+	end
+	if ns.debug then ns.debug("smart fight %.1f fps, fight position %s", med, tostring(a.fightPos)) end
+end
+
+function fight.learnBoss(a, med)
+	ladder.fits(a)
+	if type(a.bossFights) ~= "table" then a.bossFights = {} end
+	table.insert(a.bossFights, 1, med)
+	a.bossFights[NOTICE.fightKeep + 1] = nil
+	local goal, bossPos = goalAndCap(), recent(a.bossAt) and tonumber(a.bossPos)
+	if med < goal * activeMode().lowerAt then
+		local steps = #nextCuts(NOTICE.fightDeepen, (goal / med - 1) * 100, math.huge)
+		a.bossPos, a.bossAt = math.max(bossPos or -math.huge, posNow() + steps), time()
+	elseif bossPos and med >= goal * PROBE.keepHeadroom then
+		a.bossPos, a.bossAt = bossPos - 1, time()
+	end
+	if ns.debug then ns.debug("smart boss fight %.1f fps, boss position %s", med, tostring(a.bossPos)) end
+end
+
+-- Where the batch after a fight goes: the trash fight position, or after a wipe here the boss one when deeper.
+function fight.posFor(a)
+	if type(a) ~= "table" then return nil end
+	local p, w = recent(a.fightAt) and tonumber(a.fightPos) or nil, calm.wipe
+	local b = w and w.key == areaKey and now() - w.at < NOTICE.wipeFor and recent(a.bossAt) and tonumber(a.bossPos)
+	if b and (not p or b > p) then return b end
+	return p
+end
+
+-- The deepening did not help: its non-CPU rungs go back (the batch after the fight writes it) and for a day only CPU
+-- rungs deepen this zone's fights.
+function fight.giveBack(a, check)
+	local rungs, at, keep = theLadder(), tonumber(check.at) or 0, 0
+	for i = at + 1, tonumber(check.pos) or at do
+		local r = rungs[i]
+		if not (r and TRACKS.cpuSet[r.cvar]) then break end
+		keep = keep + 1
+	end
+	a.fightCheck, a.fightCpu, a.fightGive = nil, time(), at + keep
+	a.fightPos = keep > 0 and at + keep or check.old
+	if ns.debug then ns.debug("smart fight cut did not help, back to %d", at + keep) end
+end
+
 -- The free track back to the profile (or up to the top) in one batch.
 local function freeBatch(up)
 	local _, _, bonus = theLadder()
@@ -1033,10 +1347,16 @@ local function freeBatch(up)
 end
 
 -- A probe: a batch judged on the next 8 valid seconds. kind "cost" (one rung up), "free" (the free track up) or "drop"
--- (the free track down at the cost floor).
+-- (the free track down at the cost floor). scale: render scale only; double: more than one rung of it.
 local function startProbe(kind, list, med, atCeil, t)
+	calm.noteSpread(activeMode().lowerN)
 	if writeBatch(list, t) == 0 then return false end
+	local scale = kind == "cost"
+	for _, c in ipairs(list) do if c.cvar ~= SCALE then scale = false end end
 	probe.active, probe.kind, probe.list, probe.before, probe.atCeil, probe.back = true, kind, list, med, atCeil, false
+	probe.scale, probe.double = scale, scale and #list > 1
+	-- A free batch is also judged on stutter, over the minute after it against the minute before.
+	if kind == "free" then calm.veto = { list = list, from = bucketNo, before = (sampler.slowRate(-math.huge, 60)) } end
 	probe.ceil = atCeil and candidate() or med
 	learnStep.active = false
 	setStatus(kind == "drop" and "lowering" or "raising (testing)")
@@ -1044,11 +1364,13 @@ local function startProbe(kind, list, med, atCeil, t)
 end
 
 -- Cut while short: one rung, or (over 10% short) one batch of up to 4 covering the gap.
--- The budget never holds a cut back. At the cost floor the free track drops in one batch (first, in a CPU-bound zone).
+-- The budget never holds a cut back. At the cost floor the free track drops in one batch; first, in a zone flagged
+-- CPU-bound or where a render scale cut gained under 2% (on a GPU-bound scene it would gain nothing and come back).
 local function lower(m, med, goal, t)
+	calm.noteSpread(m.lowerN)
 	local a = areaEntry()
 	if a then
-		a.best, a.settledFps = nil, nil
+		a.best, a.settledFps, a.scaleRun = nil, nil, nil
 		-- A cut within 3 min of a kept raise is a flap: raises here wait (once per flap).
 		if a.lastRaise and time() - a.lastRaise < CALM.flapWindow then
 			a.lockLen = a.lockLen and math.min(a.lockLen * 2, CALM.lockMax) or CALM.lockFirst
@@ -1056,13 +1378,13 @@ local function lower(m, med, goal, t)
 		end
 	end
 	local canDrop = freeAny() and not (a and recent(a.freeFree))
-	-- Smart's own free batch goes before anything below the profile (first, in a CPU-bound zone).
-	if canDrop and zoneCpu() and startProbe("drop", freeBatch(false), med, false, t) then return end
+	local early = zoneCpu() or (a and (tonumber(a.cpuLow) or 0) > 0)
+	if canDrop and early and startProbe("drop", freeBatch(false), med, false, t) then return end
 	local far = med < goal * (1 - PROBE.farShort)
-	local list = nextCuts(far and PROBE.batchMax or 1, far and (goal / med - 1) * 100 or nil, t, canDrop)
+	local list = nextCuts(far and PROBE.batchMax or 1, far and (goal / med - 1) * 100 or nil, t)
 	if #list == 0 then
-		if canDrop and startProbe("drop", freeBatch(false), med, false, t) then return end
 		if pickLower() then return setStatus("lowering") end
+		if canDrop and startProbe("drop", freeBatch(false), med, false, t) then return end
 		return setStatus("at floor")
 	end
 	if writeBatch(list, t) == 0 then return setStatus("at floor") end
@@ -1070,7 +1392,7 @@ local function lower(m, med, goal, t)
 	local base, expect = baseValues(), 0
 	for _, c in ipairs(list) do if c.to < (base[c.cvar] or c.to) - tol(c.cvar) then expect = expect + estimate(c.cvar) end end
 	learnStep.active, learnStep.list, learnStep.before, learnStep.expect = true, list, med, expect
-	calm.recovering = true
+	calm.recovering, calm.cutHere = true, true
 	setStatus("lowering")
 end
 
@@ -1085,14 +1407,27 @@ local function raise(m, med, goal, atCeil, t)
 		list = med >= goal * m.raiseAt and nextRaises((med / (goal * PROBE.keepHeadroom) - 1) * 100) or {}
 		local cvar, from, to = pickRaise(atCeil)
 		if #list == 0 and cvar then list = { { cvar = cvar, from = from, to = to } } end
+		-- A render scale raise held here with no loss: the next takes two rungs in one write (one stutter, not two).
+		if #list == 1 and cvar == SCALE and atCeil and a and a.scaleRun == "double" then
+			shadow[SCALE] = to
+			local cvar2, from2, to2 = pickRaise(true)
+			shadow[SCALE] = nil
+			if cvar2 == SCALE then list[2] = { cvar = SCALE, from = from2, to = to2 } end
+		end
+		-- Raises stop at the zone's fight position.
+		ladder.fits(a)
+		local fightPos = fight.posFor(a)
+		if fightPos then for i = #list, math.max(posNow() - fightPos, 0) + 1, -1 do list[i] = nil end end
 	end
 	if #list == 0 then
 		local cand = candidate()
 		if atCeil and cand and cand >= setting("target") * MEASURE.nearTarget then confirmCeiling() end
+		ladder.fits(a)
 		if a and atCeil and not a.best then a.best, a.bestAt, a.settledFps = posNow(), time(), med end
 		return setStatus("best look at target")
 	end
 	if not canSpend(list, m, t) then return setStatus("holding (settling)") end
+	if not calm.mayRaise(t) then return setStatus("holding") end
 	if not startProbe(kind, list, med, atCeil, t) then setStatus("holding") end
 end
 
@@ -1107,18 +1442,20 @@ end
 
 -- The zone's best: where it is now, settled at the fps before the probe.
 local function settle(a)
+	ladder.fits(a)
 	a.best, a.bestAt, a.settledFps = posNow(), time(), probe.before
 	a.pos, a.posAt = a.best, time()
 end
 
 local function checkProbe(m, goal)
-	local med, k = window(PROBE.judge)
-	if k < PROBE.judge then return setStatus(probe.back and (probe.unsure and "holding" or "best look at target") or (probe.kind == "drop" and "lowering" or "raising (testing)")) end
+	local need = probe.scale and not probe.double and PROBE.scaleJudge or PROBE.judge
+	local med, k = window(need)
+	if k < need then return setStatus(probe.back and (probe.unsure and "holding" or "best look at target") or (probe.kind == "drop" and "lowering" or "raising (testing)")) end
 	local a = areaEntry()
 	-- After a revert: the cost counts only when fps came back to where it was (a clean A/B/A).
 	if probe.back then
 		probe.active = false
-		local came = probe.before > 0 and math.abs(med - probe.before) <= probe.before * LEARN.backWithin
+		local came = probe.before > 0 and math.abs(med - probe.before) <= probe.before * math.max(LEARN.backWithin, calm.noise())
 		if probe.unsure then
 			if came and a then settle(a) end
 			return setStatus(came and "best look at target" or "holding")
@@ -1148,10 +1485,17 @@ local function checkProbe(m, goal)
 	if keep then
 		-- A costly raise kept at the candidate with no loss: the fps was capped, not the scene's limit (free knobs prove
 		-- nothing, they cost nothing).
-		if probe.atCeil and probe.kind == "cost" and med >= probe.before * MEASURE.noLoss then confirmCeiling() end
-		if a then a.lastRaise, a.lockLen, a.backoff = time(), nil, nil end
+		local sure = not calm.unsure((med - probe.before) / probe.before * 100)
+		local noLoss = probe.atCeil and probe.kind == "cost" and med >= probe.before * MEASURE.noLoss and sure
+		if noLoss then confirmCeiling() end
 		rememberPos()
-		return setStatus("holding")
+		if not a then return setStatus("holding") end
+		-- The rung under a failed double held: the one above it is known to cost, so this is the zone's best.
+		local under = probe.scale and a.scaleRun == "single"
+		a.lastRaise, a.lockLen, a.backoff = time(), nil, nil
+		a.scaleRun = noLoss and probe.scale and not under and "double" or nil
+		if under then settle(a) end
+		return setStatus(under and "best look at target" or "holding")
 	end
 	if a then
 		a.backoff = a.backoff and math.min(a.backoff * 2, PROBE.waitMax) or PROBE.wait
@@ -1161,18 +1505,22 @@ local function checkProbe(m, goal)
 	local unsure = med < probe.before * (1 - PROBE.regime) and probe.kind == "cost"
 	probe.active, probe.back, probe.unsure, probe.cost = true, true, unsure, probe.before > 0 and (probe.before - med) / probe.before * 100 or 0
 	revertProbe()
+	-- A failed double goes back to the last kept value; the rung between is tried alone next.
+	if a then a.scaleRun = probe.double and "single" or nil end
 	if a and not unsure then
 		if probe.kind == "free" then a.freeCost = time() end
-		settle(a)
+		if not probe.double then settle(a) end
 	end
 	calm.driftN = 0
 	if ns.debug then ns.debug("smart probe %s reverted (%.1f fps)", probe.kind, med) end
 	setStatus("best look at target")
 end
 
--- A zone with a best stays closed until its 60 s median moves 10% from where it settled, or a day passes.
+-- A zone with a best stays closed until its 60 s median moves 10% from where it settled, or a day passes. Below its
+-- best (a return that wrote only cuts) it is open up to it.
 local function bestHolds(a)
 	if not (a and a.best) then return false end
+	if posNow() > a.best then return false end
 	if a.bestAt and time() - a.bestAt > PROBE.reopen then
 		a.best, a.settledFps = nil, nil
 		return false
@@ -1196,15 +1544,74 @@ function decide()
 	if dirty then notify() end
 	if not (ns.Catalog and ns.Catalog.LIST and ns.Apply) or not currentLocKey() then return end
 	local m, t = activeMode(), now()
-	if inCombat() then return watchFight(m, goal) end
+	if inCombat() then return setStatus("in combat") end
+	-- The raise half of a zone entry, once the player stands still.
+	local held = calm.held
+	if held and calm.mayRaise(t) then
+		calm.held = nil
+		applyPos(held.pos, held.free)
+		return
+	end
 	if probe.active then return checkProbe(m, goal) end
+	-- The free batch kept here and still up: taken back when it doubled the slow frames (and they reach 2 a minute).
+	local veto = calm.veto
+	if veto then
+		local up = true
+		for _, c in ipairs(veto.list) do if not same(c.cvar, current(c.cvar), c.to) then up = false end end
+		local rate, k = sampler.slowRate(veto.from, 60)
+		if not up then calm.veto = nil end
+		if up and k >= 60 then
+			calm.veto = nil
+			if rate >= veto.before * MEASURE.vetoBy and rate >= MEASURE.vetoMin then
+				local back = {}
+				for i = #veto.list, 1, -1 do back[#back + 1] = { cvar = veto.list[i].cvar, from = veto.list[i].to, to = veto.list[i].from } end
+				writeBatch(back, t)
+				local a = areaEntry()
+				if a then a.freeCost = time() end
+				if ns.debug then ns.debug("smart free batch stutters (%.1f slow frames a minute, %.1f before), undone", rate, veto.before) end
+				return setStatus("holding")
+			end
+		end
+	end
+	-- After a slow fight (and the judgement of a probe it suspended): one batch down to the zone's fight position, not
+	-- judged (the fights set it, not this scene).
+	local fa = areaEntry()
+	ladder.fits(fa)
+	local give = fa and tonumber(fa.fightGive)
+	if give then fa.fightGive = nil end
+	if give and posNow() > give then
+		applyPos(give, freeOn())
+		return rememberPos()
+	end
+	local fightPos = fight.posFor(fa)
+	local w = calm.wipe
+	if fightPos and posNow() < fightPos and w and not w.from then w.from = posNow() end
+	if fightPos and posNow() < fightPos then
+		local list = nextCuts(fightPos - posNow(), math.huge, math.huge)
+		if hitchyIn(list) and t - calm.lastHitchy < CALM.hitchGap then return setStatus("lowering") end
+		if writeBatch(list, t) > 0 then
+			learnStep.active = false
+			return setStatus("lowering")
+		end
+	end
 	if learnStep.active then
-		local after, n = window(PROBE.judge)
-		if n >= PROBE.judge then finishStep(after) end
+		local list = learnStep.list
+		local want = #list == 1 and list[1].cvar == SCALE and PROBE.scaleJudge or PROBE.judge
+		local after, n = window(want)
+		if n < want then return setStatus("lowering") end
+		finishStep(after)
 	end
 	if m.regionOnly and t > calm.regionUntil then return holdRegion(goal) end
 	local med, k = window(m.lowerN)
-	if k < m.lowerN then return setStatus(now() < preUntil and "pre-adjusted" or "holding") end
+	local need = m.lowerN
+	-- Still far short after a cut here (judged: a cut that gains nothing must be undone first), every one of the last 5
+	-- seconds under the line: the next cut needs no full window. Not the first decision after a loading screen or a
+	-- zone change (fps dips while the world streams in).
+	if k < need and calm.cutHere and not learnStep.active then
+		local fast, n = window(PROBE.fastN)
+		if n == PROBE.fastN and fast < goal * (1 - PROBE.farShort) and countBelow(n, goal * m.lowerAt) == n then med, k, need = fast, n, n end
+	end
+	if k < need then return setStatus(now() < preUntil and "pre-adjusted" or "holding") end
 	-- Fps clearly over a ceiling disproves it (a steady scene, not the display).
 	local smart, za = cfg(), areaEntry()
 	if za and alive(za.ceiling) and med > za.ceiling.fps * MEASURE.over then za.ceiling = nil end
@@ -1225,7 +1632,7 @@ function decide()
 	local locked = a and a.lockUntil and time() < a.lockUntil
 	local waiting = a and a.waitUntil and time() < a.waitUntil
 	-- Fights here already run under the lowering line: a raise between pulls would make them slower.
-	local fightsSlow = a and a.combatFps and a.combatFps < setting("target") * m.lowerAt
+	local fightsSlow = a and a.combatFps and a.combatFps < goal * m.lowerAt
 	local room = (atCeil or med >= goal * m.raiseAt) and not fightsSlow
 	if room and not locked and not waiting and t >= calm.settleUntil and t - calm.lastChange >= m.raiseDwell then return raise(m, med, goal, atCeil, t) end
 	setStatus(now() < preUntil and "pre-adjusted" or "holding")
@@ -1362,6 +1769,8 @@ end
 local function onUpdate(_, elapsed)
 	frames, spent = frames + 1, spent + elapsed
 	if elapsed > worstFrame then worstFrame = elapsed end
+	local ft, b = sampler.ftSec, math.min(math.floor(1 / elapsed), MEASURE.ftTop) + 1
+	ft[b] = ft[b] + 1
 	if spent < 1 then return end
 	bucketNo = bucketNo + 1
 	local i = slot(bucketNo)
@@ -1375,6 +1784,11 @@ local function onUpdate(_, elapsed)
 	local valid = not loading and not away and now() >= quietUntil and not inCombat()
 	ringFps[i], ringValid[i] = fps, valid and 1 or 0
 	pushLong(valid and fps or nil)
+	sampler.second(valid)
+	if not (loading or away) and inCombat() then
+		local b = clamp(math.floor(fps * MEASURE.binsPerFps + 0.5), 1, HIST_BINS)
+		fight.hist[b], fight.n = fight.hist[b] + 1, fight.n + 1
+	end
 	if bucketNo % 10 == 0 then updateCeiling() end
 	frames, spent, worstFrame = 0, 0, 0
 	if away then return end
@@ -1384,9 +1798,10 @@ local function onUpdate(_, elapsed)
 	if not bucketHook then watch(fps) end
 end
 
-local function warm()
+-- keepProbe: a fight only suspends a probe; it is judged on the valid seconds after this warm-up.
+local function warm(keepProbe)
 	pauseUntil, validFrom = now() + WARMUP, bucketNo
-	probe.active, learnStep.active = false, false
+	probe.active, learnStep.active, calm.cutHere = keepProbe and probe.active, false, keepProbe and calm.cutHere
 	markQuiet()
 end
 
@@ -1410,28 +1825,32 @@ local function dropStaleLearning()
 	end
 end
 
--- Eco's frame cap: the player's own cap is saved once when Eco takes over and written back once when it stops applying
--- (another goal or location goal, smart mode off, restore, or a login where it no longer applies); the saved cap goes
--- only once both read back (in combat Apply holds them; combat end tries again). Eco caps at the target, or the
+-- Cap FPS at my target: the player's own cap is saved once when the cap takes over and written back once when it stops
+-- applying (box unticked, smart mode off, restore, or a login where it no longer applies); the saved cap goes only once
+-- both read back (in combat Apply holds them; combat end tries again). It caps at the target, or the
 -- player's own cap when that is lower. The fps seen under our cap is then forgotten so it is never taken for the
 -- display's limit.
-local function syncEco()
+local function syncCap()
 	local smart, Apply = cfg(), ns.Apply
 	if not (smart and Apply and Apply.Write) then return end
-	local reason = "smart mode (" .. GOALS.eco.name .. ")"
-	if Smart.Enabled() and goalKey(currentLocKey()) == "eco" then
-		if not ecoHolds() then smart.ecoCap = { useMaxFPS = tonumber(getCVar("useMaxFPS")) or 0, maxFPS = tonumber(getCVar("maxFPS")) or 0 } end
+	local reason = "smart mode (Cap FPS at my target)"
+	if Smart.Enabled() and smart.capAtTarget then
+		if not capHolds() then smart.ecoCap = { useMaxFPS = tonumber(getCVar("useMaxFPS")) or 0, maxFPS = tonumber(getCVar("maxFPS")) or 0 } end
 		local saved, target = smart.ecoCap, setting("target")
 		local own = tonumber(saved.useMaxFPS) == 1 and tonumber(saved.maxFPS) or 0
-		calm.ecoAt = own > 0 and math.min(own, target) or target
+		calm.capAt = own > 0 and math.min(own, target) or target
+		calm.capWriting = true
 		if getCVar("useMaxFPS") ~= "1" then pcall(Apply.Write, "useMaxFPS", 1, reason) end
-		if tonumber(getCVar("maxFPS")) ~= calm.ecoAt then pcall(Apply.Write, "maxFPS", calm.ecoAt, reason) end
+		if tonumber(getCVar("maxFPS")) ~= calm.capAt then pcall(Apply.Write, "maxFPS", calm.capAt, reason) end
+		calm.capWriting = nil
 		return
 	end
-	if not ecoHolds() then return end
+	if not capHolds() then return end
 	local saved = smart.ecoCap
+	calm.capWriting = true
 	local okCap, cap = pcall(Apply.Write, "maxFPS", tonumber(saved.maxFPS) or 0, reason)
 	local okOn, on = pcall(Apply.Write, "useMaxFPS", tonumber(saved.useMaxFPS) or 0, reason)
+	calm.capWriting = nil
 	if not (okCap and cap and okOn and on) then return end
 	smart.ecoCap = nil
 	for i = 1, LONG do longBin[i] = 0 end
@@ -1439,16 +1858,13 @@ local function syncEco()
 	longN = 0
 end
 
--- Re-reads the goal and pace for this place; a change is announced. Into Eco, the profile comes back from anything
--- Smart had raised above it.
+-- Re-reads the goal and pace for this place; a change is announced.
 local function syncMode()
-	syncEco()
+	syncCap()
 	local key = activeMode().name
 	if key == modeShown then return end
-	local intoEco = modeShown ~= nil and activeMode().eco
 	modeShown = key
 	dirtyLadder()
-	if intoEco and Smart.Enabled() then refresh("smart") end
 	notify(true)
 end
 
@@ -1492,6 +1908,13 @@ function Smart.SetEnabled(on)
 	if not smart then return false end
 	local Apply, Calibrate, options = ns.Apply, ns.Calibrate, ns.db.options
 	if on and Calibrate and Calibrate.State and Calibrate.State().running then return false end
+	-- The first time on, a target nobody chose follows the player's frame cap (theirs, not the cap we hold).
+	if on and not smart.targetChosen then
+		local cap = capCVar()
+		if capHolds() then cap = tonumber(smart.ecoCap.useMaxFPS) == 1 and tonumber(smart.ecoCap.maxFPS) or nil end
+		if cap and cap > 0 then Smart.SetTarget(cap) end
+		smart.targetChosen = true
+	end
 	if on and Apply and Apply.SetSwitching and type(options) == "table" and options.switching == false then Apply.SetSwitching(true) end
 	local was = smart.enabled
 	smart.enabled = not not on
@@ -1500,7 +1923,7 @@ function Smart.SetEnabled(on)
 	if smart.enabled then warm() end
 	state.status = smart.enabled and "warming" or "off"
 	if smart.enabled then openRegion() end
-	syncEco()
+	syncCap()
 	if was and not smart.enabled then restoreKnobs() end
 	refresh("smart")
 	notify(true)
@@ -1511,11 +1934,26 @@ function Smart.SetTarget(fps)
 	local smart = cfg()
 	fps = tonumber(fps)
 	if not (smart and fps) then return nil end
-	smart.target = math.floor(clamp(fps, LIMITS.targetMin, LIMITS.targetMax) + 0.5)
-	syncEco()
+	smart.target, smart.targetChosen = math.floor(clamp(fps, LIMITS.targetMin, LIMITS.targetMax) + 0.5), true
+	syncCap()
 	settingsChanged()
 	notify(true)
 	return smart.target
+end
+
+-- Cap FPS at my target: with any goal, everywhere.
+function Smart.SetCap(on)
+	local smart = cfg()
+	if not smart then return false end
+	smart.capAtTarget = on and true or nil
+	syncCap()
+	notify(true)
+	return Smart.Cap()
+end
+
+function Smart.Cap()
+	local smart = cfg()
+	return not not (smart and smart.capAtTarget)
 end
 
 function Smart.Goal(key) return goalKey(key or currentLocKey()) end
@@ -1592,6 +2030,23 @@ function Smart.State()
 	state.pos = ns.Catalog and ns.Catalog.LIST and posNow() or 0
 	state.best = a and a.best or nil
 	state.free = ns.Catalog and ns.Catalog.LIST and freeOn() or false
+	-- Frame times: the 1% low and slow frames (over 50 ms) per minute, from 60 valid seconds.
+	local cur, prev, total = sampler.ftCur, sampler.ftPrev, 0
+	state.capped = Smart.Enabled() and Smart.Cap() and capHolds()
+	state.low1, state.calm, state.raidSet = nil, not not (calm.waitAt and now() - calm.waitAt <= CALM.askGap), ladder.raidSet()
+	if sampler.ftCurN + sampler.ftPrevN >= MEASURE.statMin then
+		for b = 1, MEASURE.ftTop + 1 do total = total + cur[b] + prev[b] end
+		local want, seen = math.ceil(total * MEASURE.low), 0
+		for b = 1, MEASURE.ftTop + 1 do
+			seen = seen + cur[b] + prev[b]
+			if seen >= want then
+				state.low1 = b - 1
+				break
+			end
+		end
+	end
+	local rate, k = sampler.slowRate(-math.huge, LONG)
+	state.hitches = k >= MEASURE.statMin and rate or nil
 	if not Smart.Enabled() then state.status = "off" end
 	return state
 end
@@ -1605,11 +2060,64 @@ function Smart.Limit()
 	return alive(c) and c.confirmed and c.fps or nil
 end
 
+-- The current zone's own limit: the processor (its CPU flag, or fights that did not answer to graphics) and the fps it
+-- tops out at. nil when nothing is known.
+function Smart.Bottleneck()
+	local smart = cfg()
+	local a = area or (smart and areaKey and smart.areas[areaKey])
+	if type(a) ~= "table" then return nil end
+	local cpu = (recent(a.cpu) or recent(a.fightCpu)) and true or nil
+	local ceiling = alive(a.ceiling) and math.floor(a.ceiling.fps + 0.5) or nil
+	if not (cpu or ceiling) then return nil end
+	return { cpu = cpu, ceiling = ceiling }
+end
+
+local PLAIN = {
+	off = "Off", warming = "Settling in", ["pre-adjusted"] = "Settling in", ["holding (settling)"] = "Settling in",
+	holding = "Steady", ["best look at target"] = "Steady", lowering = "Lowering detail for FPS",
+	["raising (testing)"] = "Trying more detail", ["at floor"] = "At its lowest settings", ["in combat"] = "Paused for the fight",
+}
+
+-- The status in the player's words.
+function Smart.StatusText()
+	local s = Smart.State()
+	if s.calm and s.status ~= "off" then return "Waiting for you to stand still" end
+	return PLAIN[s.status] or "Steady"
+end
+
 function Smart.Ladder()
 	local out = {}
 	if not (ns.Catalog and ns.Catalog.LIST) then return out end
 	for i, r in ipairs((theLadder())) do out[i] = { cvar = r.cvar, from = r.from, to = r.to } end
 	return out
+end
+
+-- One measured result for a lever on this machine: fps % gained by one step down (negative stored as 0). -> true when
+-- stored. It stands in for the estimate and is not moved by passive samples; ResetLearning() clears it.
+function Smart.Measure(cvar, gain)
+	local smart = cfg()
+	gain = tonumber(gain)
+	local entry = ns.Catalog and ns.Catalog.Get and ns.Catalog.Get(cvar)
+	if not (smart and gain and isKnob(entry)) then return false end
+	smart.gains[cvar] = { ema = math.max(0, gain), n = LEARN.measuredN, measured = time() }
+	dirtyLadder()
+	notify(true)
+	return true
+end
+
+-- { [cvar] = { gain, t } } for the measured levers.
+function Smart.Measured()
+	local out, smart = {}, cfg()
+	for cvar, g in pairs(smart and smart.gains or out) do
+		if type(g) == "table" and tonumber(g.measured) then out[cvar] = { gain = g.ema, t = g.measured } end
+	end
+	return out
+end
+
+function Smart.MeasuredAt()
+	local newest
+	for _, m in pairs(Smart.Measured()) do newest = math.max(newest or m.t, m.t) end
+	return newest
 end
 
 function Smart.ResetLearning(key)
@@ -1619,7 +2127,9 @@ function Smart.ResetLearning(key)
 		for _, a in pairs(smart.areas) do
 			if type(a) == "table" and a.locKey == key then
 				a.pos, a.best, a.settledFps, a.cpu, a.cpuLow, a.freeFree, a.freeCost = nil, nil, nil, nil, nil, nil, nil
-				a.ceiling, a.noGain, a.lockLen, a.lockUntil, a.backoff, a.waitUntil = nil, nil, nil, nil, nil, nil
+				a.ceiling, a.noGain, a.lockLen, a.lockUntil, a.backoff, a.waitUntil, a.scaleRun = nil, nil, nil, nil, nil, nil, nil
+				a.fightPos, a.fightAt, a.fightCheck, a.fightGive, a.fightCpu = nil, nil, nil, nil, nil
+				a.bossPos, a.bossAt, a.bossFights = nil, nil, nil
 			end
 		end
 	else
@@ -1651,9 +2161,26 @@ function Smart.Adjust(key, values)
 	local zone = key == locKey and computeArea()
 	local smart = cfg()
 	local a = zone and smart and smart.areas[zone]
-	local pos, free = zonePos(a)
+	local pos, free = zonePos(a, calm.screen())
 	if not pos then pos, free = 0, freeOn() end
-	for cvar, value in pairs(valuesAt(pos, free, {})) do out[cvar] = value end
+	-- Moving into the zone without a loading screen: its raises wait (decide writes them once the player stands still).
+	local wait = zone and not calm.exact and Smart.Enabled() and not calm.screen() and not calm.still(now())
+	local want = valuesAt(pos, free, {})
+	local keep = zone and not calm.exact and Smart.Enabled() and ladder.near(want)
+	local cutsOnly = zone and not calm.exact and Smart.Enabled() and ladder.revisit(a)
+	for cvar, value in pairs(want) do
+		local v = current(cvar)
+		if v and (keep or cutsOnly and value > v + tol(cvar)) then
+			out[cvar] = v
+		elseif wait and v and value > v + tol(cvar) then
+			out[cvar], calm.held = v, { pos = pos, free = free }
+		else
+			out[cvar] = value
+		end
+	end
+	if calm.held then calm.mayRaise(now()) end
+	local sharp = out[SCALE] and out[ladder.sharp] and ladder.sharpFor(out[SCALE], out.ResampleQuality, out[ladder.sharp], values[SCALE])
+	if sharp then out[ladder.sharp] = sharp end
 	-- Another location type's values were only borrowed for this answer.
 	if key ~= locKey then
 		baseVals = saved
@@ -1667,7 +2194,11 @@ function Smart.SaveAsProfile(key, name)
 	if not (Profiles and Profiles.Create and Profiles.Effective) then return nil end
 	local id = Location and Location.ProfileFor and Location.ProfileFor({ key = key }) or "default"
 	local label = Location and Location.LABELS and Location.LABELS[key] or key
-	return Profiles.Create(name or (label .. " (Smart)"), Smart.Adjust(key, Profiles.Effective(id)))
+	-- A saved profile holds the zone's values, not the ones a waiting raise holds back for now.
+	calm.exact = true
+	local values = Smart.Adjust(key, Profiles.Effective(id))
+	calm.exact = nil
+	return Profiles.Create(name or (label .. " (Smart)"), values)
 end
 
 function Smart.Areas()
@@ -1677,7 +2208,13 @@ function Smart.Areas()
 		local seconds = a.seconds or 0
 		local combatDrop = a.combatFps and a.calmFps and a.calmFps > 0 and 1 - a.combatFps / a.calmFps or nil
 		local lagShare = seconds > 0 and (a.below or 0) / seconds or 0
-		out[#out + 1] = { key = key, name = a.name or key, locKey = a.locKey, fps = a.fps, minFps = a.minFps, lagShare = lagShare, seconds = seconds, combatDrop = combatDrop, learned = tonumber(a.pos) ~= nil, t = a.t }
+		local fights = {}
+		for i, f in ipairs(type(a.fights) == "table" and a.fights or fights) do fights[i] = f end
+		table.sort(fights)
+		local k = #fights
+		local fightFps = k > 0 and (fights[math.floor((k + 1) / 2)] + fights[math.floor(k / 2) + 1]) / 2 or nil
+		local hitches = (tonumber(a.slowS) or 0) > 0 and (tonumber(a.slowN) or 0) / a.slowS * 60 or nil
+		out[#out + 1] = { key = key, name = a.name or key, locKey = a.locKey, fps = a.fps, minFps = a.minFps, lagShare = lagShare, seconds = seconds, combatDrop = combatDrop, learned = tonumber(a.pos) ~= nil, t = a.t, fightFps = fightFps, hitches = hitches }
 	end
 	table.sort(out, function(x, y)
 		if x.lagShare ~= y.lagShare then return x.lagShare > y.lagShare end
@@ -1765,40 +2302,6 @@ end
 Smart._IsKnob, Smart._Current = isKnob, current
 function Smart._Fail(cvar) failed[cvar] = true end
 
--- One cut chosen by the player: written now even in combat, and kept as this zone's position.
-function applyCut(c, reason, opts)
-	local ok, written = pcall(ns.Apply.Write, c.cvar, c.to, reason, opts)
-	if not (ok and written) then return false end
-	calm.lastChange = now()
-	rememberPos()
-	return true
-end
-
--- The low-fps notice of this fight, or nil: { fps, goal, cuts = { { cvar, from, to }, ... } }.
-function Smart.CombatLow()
-	if not (fight.shown and fight.cuts) then return nil end
-	local cuts = {}
-	for i, c in ipairs(fight.cuts) do cuts[i] = { cvar = c.cvar, from = c.from, to = c.to } end
-	return { fps = fight.fps, goal = fight.goal, cuts = cuts }
-end
-
--- The player's "Lower now": the notice's cuts, written in combat as a user action. -> how many were applied.
-function Smart.ApplyCombatCuts()
-	local cuts = fight.shown and fight.cuts
-	if not cuts or not (ns.Apply and ns.Apply.Write) then return 0 end
-	local n = 0
-	for _, c in ipairs(cuts) do if applyCut(c, "you, in combat", { user = true }) then n = n + 1 end end
-	fight.cuts = nil
-	return n
-end
-
--- The player's "After combat": the same cuts once the fight ends.
-function Smart.DeferCombatCuts()
-	if not (fight.shown and fight.cuts) then return false end
-	fight.defer = true
-	return true
-end
-
 -- Slash commands and events ---------------------------------------------------------------------------------------
 
 local function onOff(word)
@@ -1817,7 +2320,7 @@ local function stateLine()
 	local limit = Smart.Limit()
 	local top = limit and (" (display tops out at " .. math.floor(limit + 0.5) .. ")") or ""
 	local holding = s.goal < s.target - 0.5 and (", holding " .. math.floor(s.goal + 0.5)) or ""
-	return ("Smart (%s): %s, %s fps, target %d%s%s"):format(s.style, s.status, tostring(s.fps or "?"), s.target, holding, top)
+	return ("Smart (%s): %s, %s fps, target %d%s%s"):format(s.style, Smart.StatusText(), tostring(s.fps or "?"), s.target, holding, top)
 end
 
 ns.On("FSG_READY", function()
@@ -1861,19 +2364,35 @@ ns.On("FSG_READY", function()
 		if not (p and p >= LIMITS.topMin * 100 and p <= LIMITS.topMax * 100) then return say("Usage: /fsg maxscale <percent 100-200>") end
 		say("Render scale maximum " .. math.floor(Smart.SetScaleMax(p / 100) * 100 + 0.5) .. "%")
 	end
+	-- Eco is now Performance with the cap on.
+	local alias = { performance = "fps", eco = "fps" }
+	local function capFor(word)
+		if word ~= "eco" then return end
+		Smart.SetCap(true)
+		say("Eco is now Performance with Cap FPS at my target on.")
+	end
+	commands.cap = function(args)
+		local on = onOff(argText(args):lower():match("%S+"))
+		if on == nil then return say("Usage: /fsg cap on|off (cap FPS at your target)") end
+		say("Cap FPS at my target: " .. (Smart.SetCap(on) and "on" or "off"))
+	end
 	commands.goal = function(args)
 		local first, second = argText(args):lower():match("^%s*(%S*)%s*(%S*)")
+		local firstWord, secondWord = first, second
+		first, second = alias[first] or first, alias[second] or second
 		if GOALS[first] and second == "" then
+			capFor(firstWord)
 			Smart.SetGoal(first)
 			return say("Smart goal: " .. GOALS[first].name)
 		end
 		local labels = ns.Location and ns.Location.LABELS
 		local known = labels and labels[first]
 		if known and (GOALS[second] or second == "default") then
+			capFor(secondWord)
 			Smart.SetLocationGoal(first, GOALS[second] and second or nil)
 			return say(known .. ": " .. (GOALS[second] and GOALS[second].name or ("follows " .. GOALS[Smart.Goal("")].name)))
 		end
-		say("Smart: " .. activeMode().name .. ". Usage: /fsg goal <fps|balanced|fidelity|eco> or /fsg goal <location> <goal|default>")
+		say("Smart: " .. activeMode().name .. ". Usage: /fsg goal <performance|balanced|fidelity> or /fsg goal <location> <goal|default>")
 	end
 	commands.pace = function(args)
 		local first = argText(args):lower():match("%S+")
@@ -1885,26 +2404,32 @@ ns.On("FSG_READY", function()
 	end
 end)
 
--- The player changes the frame cap while Eco holds it: that is their own cap now, and Eco's goes back on top. Our own
--- writes (Eco's cap, useMaxFPS 1) are told apart by their values: the event may come after the write returns.
+-- The player changes the frame cap while ours holds: that is their own cap now, and ours goes back on top. Our own
+-- writes (our cap, useMaxFPS 1) are told apart by their values: the event may come after the write returns. One
+-- that comes inside our own write is ours (answering it wrote again, and again).
 ns.On("CVAR_UPDATE", function(name)
 	local key = type(name) == "string" and name:lower()
-	if not ((key == "maxfps" or key == "usemaxfps") and ecoHolds()) then return end
+	if calm.capWriting or not ((key == "maxfps" or key == "usemaxfps") and capHolds()) then return end
 	local cap = cfg().ecoCap
 	if key == "maxfps" then
 		local v = tonumber(getCVar("maxFPS"))
-		if not v or v == calm.ecoAt then return end
+		if not v or v == calm.capAt then return end
 		cap.maxFPS = v
 	else
 		local v = tonumber(getCVar("useMaxFPS"))
 		if not v or v == 1 then return end
 		cap.useMaxFPS = v
 	end
-	syncEco()
+	syncCap()
 end)
 
 -- A refresh in the middle of an adjust writes the profile over its values: rewrite them and warm up again.
 local function rewarmAdjust() if adjust and adjust.running then adjust.warm = 0 end end
+
+ns.On("FSG_RAIDSET", function()
+	dirtyLadder()
+	notify(true)
+end)
 
 ns.On("FSG_PROFILES_CHANGED", function()
 	rewarmAdjust()
@@ -1912,7 +2437,8 @@ ns.On("FSG_PROFILES_CHANGED", function()
 end)
 
 -- A failed write usually means the knob hit this client's limit; the next place gives it another chance.
-ns.On("FSG_LOCATION", function(loc)
+ns.On("FSG_LOCATION", function(loc, _, screen)
+	if screen then calm.enteredAt = now() end
 	rewarmAdjust()
 	takeLocation(loc)
 	failed = {}
@@ -1933,36 +2459,76 @@ ns.On("ZONE_CHANGED_INDOORS", subzoneChanged)
 
 ns.On("PLAYER_LEAVING_WORLD", function() loading = true end)
 
+-- Saved data: a zone keeps the subzones that split off or were seen for 60 seconds, at most 16 (split ones first, then
+-- the most seen).
+ns.On("PLAYER_LOGOUT", function()
+	local smart = cfg()
+	for _, a in pairs(smart and smart.areas or {}) do
+		local subs = type(a) == "table" and type(a.subs) == "table" and a.subs
+		if subs then
+			local keep = {}
+			for name, s in pairs(subs) do
+				if type(s) == "table" and (s.split or (tonumber(s.n) or 0) >= AREA.subMin) then keep[#keep + 1] = name else subs[name] = nil end
+			end
+			table.sort(keep, function(x, y)
+				local sx, sy = subs[x], subs[y]
+				if not sx.split ~= not sy.split then return not not sx.split end
+				if sx.n ~= sy.n then return (tonumber(sx.n) or 0) > (tonumber(sy.n) or 0) end
+				return x < y
+			end)
+			for i = AREA.subKeep + 1, #keep do subs[keep[i]] = nil end
+		end
+	end
+end)
+
+-- Encounters: a fight inside one is a boss fight. A wipe brings the boss position to the next pull; a kill gives its
+-- rungs back after that fight.
+ns.On("ENCOUNTER_START", function()
+	calm.encounter = true
+	if inCombat() then fight.boss = true end
+end)
+
+ns.On("ENCOUNTER_END", function(_, _, _, _, success)
+	calm.encounter = nil
+	local w = calm.wipe
+	if tonumber(plain(success)) ~= 1 then
+		calm.wipe = { key = areaKey, at = now(), from = w and w.key == areaKey and w.from or nil }
+		return
+	end
+	calm.wipe = nil
+	local a = w and w.from and w.key == areaKey and areaEntry()
+	if a then a.fightGive = math.max(w.from, recent(a.fightAt) and tonumber(a.fightPos) or -math.huge) end
+end)
+
+ns.On("PLAYER_STARTED_MOVING", function() calm.moving = true end)
+ns.On("PLAYER_STOPPED_MOVING", function() calm.moving, calm.movedAt = false, now() end)
+
 ns.On("CINEMATIC_START", function() calm.cinematic = true end)
 ns.On("PLAY_MOVIE", function() calm.cinematic = true end)
 ns.On("CINEMATIC_STOP", function() calm.cinematic = false end)
 ns.On("STOP_MOVIE", function() calm.cinematic = false end)
 
 ns.On("PLAYER_ENTERING_WORLD", function()
-	loading, calm.cinematic = false, false
+	loading, calm.cinematic, calm.enteredAt = false, false, now()
 	warm()
 end)
 
--- A raise not yet judged goes back (Apply writes it at combat end): a fight is no place to test it.
+-- A probe not yet judged is suspended, not reverted: a write at the pull would stutter and Apply would hold it to the
+-- end of the fight anyway. Combat seconds are not valid; it is judged after the fight against its own "before".
 ns.On("FSG_COMBAT_START", function()
-	fight.low, fight.shown, fight.defer, fight.cuts = 0, false, false, nil
-	fight.revert = probe.active and not probe.back and probe.kind ~= "drop"
-	if fight.revert then revertProbe() end
-	probe.active, learnStep.active = false, false
+	learnStep.active, fight.boss = false, calm.encounter
+	if fight.n == 0 then return end
+	for i = 1, HIST_BINS do fight.hist[i] = 0 end
+	fight.n = 0
 end)
 
--- After a fight: the cuts the player put off, then a warm-up before the next decision.
+-- After a fight: a warm-up before the next decision.
 ns.On("FSG_COMBAT_END", function()
-	local cuts = fight.defer and fight.cuts
-	if cuts then
-		for _, c in ipairs(cuts) do applyCut(c, "you, after combat") end
+	syncCap()
+	if Smart.Enabled() then
+		fight.learn()
+		warm(true)
 	end
-	if fight.revert then rememberPos() end
-	syncEco()
-	local shown = fight.shown
-	fight.low, fight.shown, fight.defer, fight.cuts, fight.revert = 0, false, false, nil, false
-	if shown and ns.Fire then ns.Fire("FSG_COMBAT_LOW", nil) end
-	if Smart.Enabled() then warm() end
 	if not held then return end
 	local s = held
 	held = nil

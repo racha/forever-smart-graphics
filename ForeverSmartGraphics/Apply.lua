@@ -3,14 +3,14 @@
 -- Heavy settings (texture reloads, 0.4-0.7 s stutter) from the player's own action are written at once. Any other
 -- heavy change waits: written at a loading screen, after a 10 s countdown the toast shows (paused in combat), with
 -- Announce off quietly after 10 minutes, or at once with Apply now.
-local _, ns = ...
+local addonName, ns = ...
 local Apply = {}
 ns.Apply = Apply
 
 local TARGET_FPS = "useTargetFPS"
--- The player's frame cap: Apply only puts it back in RestoreOriginal (Smart's Eco goal manages it while on).
+-- The player's frame cap: Apply only puts it back in RestoreOriginal (Smart's Cap FPS at my target manages it while on).
 local FPS_CAP = { "maxFPS", "useMaxFPS" }
-local COUNTDOWN, LOADING_WINDOW, AFTER_LOADING = 10, 3, 0.5
+local COUNTDOWN = 10
 -- Announce off: a heavy change waits for a loading screen, but never longer than this (out of combat), then lands quietly.
 local QUIET_WAIT = 600
 local quietAt, quietDue
@@ -26,7 +26,6 @@ local heldByRefresh, refreshing = {}, false
 local USER = { user = true }
 local AFTER_COMBAT = "after combat"
 local writing = false
-local enteredAt = -math.huge
 local pending, ticker
 local smartWasOn
 
@@ -98,13 +97,25 @@ end
 
 -- Profile switches read "Open world: Default"; Smart's and the loading screen's own words otherwise.
 -- The chat log's reason for a value Smart.Adjust shaped: "smart mode (Fidelity)".
-local function smartReason(locKey)
-	local Smart, name = ns.Smart, nil
-	local key = Smart and Smart.Goal and Smart.Goal(locKey)
-	for _, goal in ipairs(Smart and Smart.GOALS or {}) do
-		if goal.key == key then name = goal.name end
+local function goalName(key)
+	local Smart = ns.Smart
+	for _, goal in ipairs(Smart and type(Smart.GOALS) == "table" and Smart.GOALS or {}) do
+		if goal.key == key then return goal.name end
 	end
+end
+
+local function smartReason(locKey)
+	local Smart = ns.Smart
+	local name = goalName(Smart and Smart.Goal and Smart.Goal(locKey))
 	return "smart mode" .. (name and " (" .. name .. ")" or "")
+end
+
+-- The Cap FPS at my target box: Smart's own answer when it has one, else the saved option.
+local function capped()
+	local Smart = ns.Smart
+	local ok, on = pcall(function() return Smart and Smart.Cap and Smart.Cap() end)
+	if ok and on ~= nil then return on == true end
+	return ns.db.smart.capAtTarget == true
 end
 
 local function readable(reason)
@@ -139,6 +150,8 @@ function Apply.Write(cvar, value, reason, opts)
 	value = tonumber(value)
 	if type(cvar) ~= "string" or ns.Catalog.NEVER[cvar:lower()] or not value then return false, nil end
 	if not (C_CVar and C_CVar.SetCVar) then return false, nil end
+	-- What the game says this machine lacks is never tried, so it never counts as a miss.
+	if not ns.Catalog.Supported(cvar, value) then return false, "unsupported" end
 	if ns.InCombat() and not (opts and opts.user) then
 		held[cvar], heldByRefresh[cvar] = value, refreshing or nil
 		ns.debug("held %s %s for combat end (%s)", cvar, format(value), tostring(reason))
@@ -325,7 +338,7 @@ function Apply.Refresh(reason, loading, opts)
 	if not (ns.db and ns.db.options.switching) then return end
 
 	local user = opts and opts.user
-	loading = loading or user or GetTime() - enteredAt < LOADING_WINDOW
+	loading = loading or user or ns.Location.ScreenUp()
 	local db = ns.db
 	local loc = ns.Location.Current()
 	local profileId = ns.Location.ProfileFor(loc)
@@ -386,6 +399,7 @@ function Apply.RestoreOriginal()
 	quiesce()
 	db.smart.enabled = false
 	db.held = nil
+	Apply.GiveBackRaidSet()
 
 	local original, why = db.original, "Restore original"
 	for _, entry in ipairs(ns.Catalog.LIST) do
@@ -404,16 +418,17 @@ function Apply.RestoreOriginal()
 	ns.Fire("FSG_SWITCHING", false)
 end
 
-local function refreshAfterLoading() Apply.Refresh("loading", true) end
-
+-- Location fires its loading-screen FSG_LOCATION before this file's PLAYER_ENTERING_WORLD handler runs.
 ns.On("FSG_LOCATION", function(_, _, loading) Apply.Refresh("location", loading) end)
 -- Profiles change only by the player's hand (the window, /fsg use, Find my best settings' Finish).
 ns.On("FSG_PROFILES_CHANGED", function() Apply.Refresh("profiles", nil, USER) end)
--- After Location's debounce, so the new place is known; a same-place loading screen still writes waiting heavy ones.
+-- After Location's handler in the same frame: a same-place loading screen still writes waiting heavy ones. While
+-- Location still waits for the new place, its loading FSG_LOCATION does that instead.
 ns.On("PLAYER_ENTERING_WORLD", function()
-	enteredAt = GetTime()
-	C_Timer.After(AFTER_LOADING, refreshAfterLoading)
+	if ns.Location.Waiting() then return end
+	Apply.Refresh("loading", true)
 end)
+ns.On("LOADING_SCREEN_DISABLED", function() ns.debug("LOADING_SCREEN_DISABLED") end)
 ns.On("FSG_COMBAT_START", function()
 	if not pending or pending.quiet then return end
 	pending.waitingCombat = true
@@ -448,10 +463,60 @@ local function outsideCvar(name)
 	for _, cvar in ipairs(ns.EXTRA_CVARS) do if cvar:lower() == name:lower() then return cvar end end
 end
 
+-- The game's separate Raid and Battleground graphics set: while it is in use the engine renders from the raid*
+-- cvars, so the normal ones the addon writes do not show. GetCurrentGraphicsSetting: 0 normal, 1 raid set.
+local RAID_CVAR = "RAIDsettingsEnabled"
+local raidWas = false
+
+function Apply.RaidSet()
+	if ns.Get(RAID_CVAR) ~= "1" or type(GetCurrentGraphicsSetting) ~= "function" then return false end
+	local ok, set = pcall(GetCurrentGraphicsSetting)
+	return ok and tonumber(ns.plain(set)) == 1 or false
+end
+
+local function checkRaidSet()
+	local on = Apply.RaidSet()
+	if on == raidWas then return end
+	raidWas = on
+	ns.debug("raid graphics set %s", on and "in use" or "not in use")
+	ns.Fire("FSG_RAIDSET", on)
+end
+
+ns.On("FSG_LOCATION", checkRaidSet)
+
+-- Handing the raid set to Smart mode turns the game's option off (a cvar outside the Catalog, so it never shows in a
+-- profile or the chat log) and remembers that, so it is given back exactly once: Smart mode off, /fsg restore, or a
+-- login with Smart mode off.
+function Apply.RaidSetHandedOver() return ns.db.smart.raidSetWas == true end
+
+local function setRaidOption(on)
+	ns.db.smart.raidSetWas = not on or nil
+	Apply.Write(RAID_CVAR, on and 1 or 0, "raid set", USER)
+	raidWas = Apply.RaidSet()
+	ns.Fire("FSG_RAIDSET", raidWas)
+end
+
+function Apply.HandOverRaidSet()
+	if Apply.RaidSetHandedOver() or ns.Get(RAID_CVAR) ~= "1" then return false end
+	setRaidOption(false)
+	return true
+end
+
+function Apply.GiveBackRaidSet()
+	if not Apply.RaidSetHandedOver() then return false end
+	setRaidOption(true)
+	return true
+end
+
+ns.On("FSG_SMART", function() if not smartOn() then Apply.GiveBackRaidSet() end end)
+ns.On("PLAYER_LOGIN", function() if ns.db and not ns.db.smart.enabled then Apply.GiveBackRaidSet() end end)
+
 ns.On("CVAR_UPDATE", function(name)
 	if writing or not ns.db or type(name) ~= "string" then return end
-	ns.debug("cvar %s changed outside the addon", name)
+	if name:lower() == RAID_CVAR:lower() then return checkRaidSet() end
 	local cvar = outsideCvar(name)
+	-- Only the cvars the addon manages: sound, map and addon cvars change all the time and would fill the log.
+	if cvar then ns.debug("cvar %s changed outside the addon", name) end
 	local value = cvar and not smartOn() and not ns.Profiles.Sets(ns.Location.ProfileFor(), cvar) and ns.Get(cvar)
 	if value then ns.db.original[cvar] = value end
 end)
@@ -462,21 +527,172 @@ local function fps()
 	return value and string.format("%.0f", value) or "?"
 end
 
+-- Smart mode's plain status and its raw word; the plain one only from a Smart that has StatusText.
+local function smartWords()
+	local Smart = ns.Smart
+	if not (Smart and Smart.Enabled()) then return "off", "off" end
+	local ok, state = pcall(Smart.State)
+	local raw = ok and type(state) == "table" and state.status or "on"
+	local okText, text = pcall(function() return Smart.StatusText and Smart.StatusText() end)
+	text = okText and type(text) == "string" and text ~= "" and text or nil
+	return text or raw, raw, text
+end
+
 local OFF = "is turned off; turn it on in /fsg"
-local SOURCE_WORDS = { place = "set for this place", type = "set for this kind of place", default = "Default", held = "held" }
+local SOURCE_WORDS = { place = "set for this place", type = "set for this kind of place", default = "no profile set for this place", held = "held" }
 
 function ns.commands.status()
 	local active = Apply.Active()
 	local loc = active.loc
-	local smart = ns.Smart and ns.Smart.Enabled() and ns.Smart.State().status or "off"
+	local smart = smartWords()
 	local switching = ns.db.options.switching and "" or " (turned off)"
 	local source = SOURCE_WORDS[active.source] or active.source
 	ns.log(string.format("%s · %s: %s (%s)%s · smart %s · %s fps", tostring(loc.name), ns.Location.LABELS[loc.key], active.profileName, source, switching, smart, fps()))
 	local info = Apply.Pending()
-	if not info then return end
-	local when = info.waitingCombat and not info.quiet and " for combat to end" or " " .. info.seconds .. " s (/fsg applynow applies it)"
-	ns.log("texture change waiting" .. when)
+	if info then
+		local when = info.waitingCombat and not info.quiet and " for combat to end" or " " .. info.seconds .. " s (/fsg applynow applies it)"
+		ns.log("texture change waiting" .. when)
+	end
+	if ns.Smart and ns.Smart.Enabled() then
+		local goal = ns.Smart.Goal and ns.Smart.Goal(loc.key) or ns.db.smart.goal
+		ns.log(string.format("smart goal %s · FPS capped at target: %s", goalName(goal) or tostring(goal), capped() and "yes" or "no"))
+	end
+	if Apply.RaidSet() then ns.log("the game's Raid and Battleground graphics set is in use here") end
 end
+
+-- A bug report a stranger can read: one fact per line, a label then the value. No character, realm, account or guild
+-- name, no chat and no file paths, so it is safe to paste in public.
+local OTHER_ADDONS = { "graphic", "fps", "frame", "perf" }
+
+local function call(fn, ...)
+	if type(fn) ~= "function" then return nil end
+	local ok, a, b, c, d = pcall(fn, ...)
+	if ok then return ns.plain(a), ns.plain(b), ns.plain(c), ns.plain(d) end
+end
+
+local function onOff(cvar)
+	local value = ns.Get(cvar)
+	return value == "1" and "on" or value == "0" and "off" or "n/a"
+end
+
+local function cap(value, use)
+	if onOff(use) == "off" then return "off" end
+	return ns.Get(value) or "n/a"
+end
+
+local function adapters()
+	local list = call(C_VideoOptions and C_VideoOptions.GetGxAdapterInfo)
+	if type(list) ~= "table" then return nil end
+	local names = {}
+	for _, adapter in ipairs(list) do
+		local name = type(adapter) == "table" and ns.plain(adapter.name)
+		if type(name) == "string" and name ~= "" then names[#names + 1] = name end
+	end
+	return names[1] and table.concat(names, ", ") or nil
+end
+
+local function otherAddons()
+	local AddOns = C_AddOns
+	local count = tonumber(call(AddOns and AddOns.GetNumAddOns)) or 0
+	local found = {}
+	for i = 1, count do
+		local name = call(AddOns.GetAddOnInfo, i)
+		local loaded = type(name) == "string" and name ~= addonName and call(AddOns.IsAddOnLoaded, i)
+		local lower = loaded and name:lower()
+		for _, word in ipairs(OTHER_ADDONS) do
+			if lower and lower:find(word, 1, true) then
+				found[#found + 1] = name
+				break
+			end
+		end
+	end
+	return found[1] and table.concat(found, ", ") or "none"
+end
+
+-- The values the game says this machine does not offer, over each checked setting's range.
+local function notOffered()
+	local out = {}
+	for _, entry in ipairs(ns.Catalog.LIST) do
+		local values = {}
+		if entry.kind == "level" then
+			for value = entry.min, entry.max do
+				if not ns.Catalog.Supported(entry.cvar, value) then values[#values + 1] = ns.Catalog.Format(entry.cvar, value) end
+			end
+		end
+		if values[1] then out[#out + 1] = entry.label .. " " .. table.concat(values, ", ") end
+	end
+	return out[1] and table.concat(out, "; ") or "none"
+end
+
+local BUSIEST = 3
+
+local function smartLines(add)
+	local smart, Smart = ns.db.smart, ns.Smart
+	if not Smart then return add("Smart mode", "not loaded") end
+	local ok, state = pcall(Smart.State)
+	state = ok and type(state) == "table" and state or {}
+	local _, raw, plain = smartWords()
+	add("Smart mode", plain and plain .. " (" .. raw .. ")" or raw)
+	local goal = state.goalKey or smart.goal
+	add("Smart goal and pace", (goalName(goal) or tostring(goal)) .. ", " .. tostring(state.paceKey or smart.pace))
+	add("FPS capped at target", capped() and "yes" or "no")
+	add("Smart target", tostring(smart.target) .. " fps" .. (state.fps and ", now " .. state.fps .. " fps" or ""))
+	add("Smart render scale", ns.Catalog.Format(RENDER_SCALE, smart.scaleFloor) .. " to " .. ns.Catalog.Format(RENDER_SCALE, smart.scaleMax))
+	local at = Smart.MeasuredAt and call(Smart.MeasuredAt)
+	add("Machine measured", tonumber(at) and date("%Y-%m-%d", at) or "never")
+	local okLimit, limit = pcall(function() return Smart.Bottleneck and Smart.Bottleneck() end)
+	limit = okLimit and type(limit) == "table" and limit
+	if not limit then return end
+	local ceiling = tonumber(limit.ceiling)
+	add("Limit here", limit.cpu and "processor" or ceiling and string.format("%d fps", math.floor(ceiling + 0.5)) or "unknown")
+	local busy = {}
+	for _, addon in ipairs(ns.TopAddons(BUSIEST)) do busy[#busy + 1] = string.format("%s %d%%", addon.name, math.floor(addon.share + 0.5)) end
+	if busy[1] then add("Busiest addons", table.concat(busy, ", ")) end
+end
+
+function ns.Report()
+	local lines = {}
+	local function add(label, value) lines[#lines + 1] = label .. ": " .. tostring(value) end
+	local db, Catalog = ns.db, ns.Catalog
+
+	lines[1] = "Forever Smart Graphics report"
+	local version = call(C_AddOns and C_AddOns.GetAddOnMetadata, addonName, "Version")
+	-- A copy run from source has the packager's @project-version@ placeholder, no number.
+	add("Addon version", version and (tostring(version):find("%d") and version or "development build") or "n/a")
+	local version, build, _, interface = call(GetBuildInfo)
+	add("Client", tostring(version) .. " build " .. tostring(build) .. ", interface " .. tostring(interface))
+	add("Graphics API", ns.Get("gxApi") or "n/a")
+	add("Graphics cards", adapters() or "n/a")
+	local width, height = call(GetPhysicalScreenSize)
+	add("Window size", width and height and width .. " x " .. height or "n/a")
+	local low, high = Catalog.Range(RENDER_SCALE)
+	add("Render scale", Catalog.Format(RENDER_SCALE, ns.Get(RENDER_SCALE)) .. " (this machine " .. Catalog.Format(RENDER_SCALE, low) .. " to " .. Catalog.Format(RENDER_SCALE, high) .. ")")
+	add("Frame cap", cap("maxFPS", "useMaxFPS"))
+	add("Background frame cap", cap("maxFPSBk", "useMaxFPSBk"))
+	add("Vertical sync", onOff("vsync"))
+	add("Current fps", fps())
+	local active = Apply.Active()
+	local loc = active.loc
+	add("Place", tostring(loc.name) .. " (" .. tostring(ns.Location.LABELS[loc.key] or loc.key) .. ", " .. tostring(loc.overrideKey) .. ")")
+	add("Profile", active.profileName .. " (" .. (SOURCE_WORDS[active.source] or active.source) .. ")" .. (db.options.switching and "" or ", addon turned off"))
+	smartLines(add)
+	local limits = {}
+	for cvar, value in pairs(db.limits) do limits[#limits + 1] = Catalog.Get(cvar).label .. " " .. (db.limitSides[cvar] or "max") .. " " .. Catalog.Format(cvar, value) end
+	table.sort(limits)
+	add("Machine limits", limits[1] and table.concat(limits, ", ") or "none")
+	local refused = {}
+	for cvar in pairs(db.unsupported) do refused[#refused + 1] = Catalog.Get(cvar).label end
+	table.sort(refused)
+	add("Settings this machine refused", refused[1] and table.concat(refused, ", ") or "none")
+	add("Values the game does not offer here", notOffered())
+	add("Raid and Battleground graphics set", (Apply.RaidSet() and "in use" or "not in use") .. " (option " .. onOff("RAIDsettingsEnabled") .. ")")
+	add("Other graphics addons", otherAddons())
+	lines[#lines + 1] = "Settings now:"
+	for _, entry in ipairs(Catalog.LIST) do add(entry.label .. " (" .. entry.cvar .. ")", Catalog.Format(entry.cvar, ns.Get(entry.cvar) or "n/a")) end
+	return table.concat(lines, "\n")
+end
+
+function ns.commands.report() ns.ShowReport(ns.Report()) end
 
 function ns.commands.use(args)
 	local name = table.concat(args, " ")

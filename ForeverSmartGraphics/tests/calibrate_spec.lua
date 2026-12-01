@@ -24,10 +24,10 @@ GetRealZoneText = function() return "Somewhere" end
 C_Timer = { After = function() end }
 
 local LIST = {
-	{ cvar = "graphicsSSAO", min = 0, max = 4, step = 1, visual = 2, smart = true },
-	{ cvar = "RenderScale", min = 0.33, max = 1.0, step = 0.05, visual = 4, smart = true },
+	{ cvar = "graphicsSSAO", label = "SSAO", min = 0, max = 4, step = 1, visual = 2, smart = true },
+	{ cvar = "RenderScale", label = "Render scale", min = 0.33, max = 1.0, step = 0.05, visual = 4, smart = true },
 	{ cvar = "textureFilteringMode", min = 0, max = 5, step = 1, visual = 1, smart = true, heavy = true },
-	{ cvar = "shadowSoft", min = 0, max = 1, step = 1, visual = 2, smart = true },
+	{ cvar = "shadowSoft", label = "Soft shadows", min = 0, max = 1, step = 1, visual = 2, smart = true },
 	{ cvar = "weatherDensity", min = 0, max = 3, step = 1, visual = 1 },
 }
 local byCvar = {}
@@ -36,9 +36,10 @@ for _, e in ipairs(LIST) do byCvar[e.cvar] = e end
 local PROBED = { RenderScale = 6, shadowSoft = 11, graphicsSSAO = 2.5, graphicsLightMode = 2.5, graphicsComputeEffects = 2, ResampleQuality = 3 }
 
 local ns, locKey
-local function fresh(values, smartOn)
+-- saved: { db, store } of an earlier load, as the game keeps them across a crash.
+local function fresh(values, smartOn, saved)
 	T, locKey = 1000, "city"
-	store = { RenderScale = 0.75, shadowSoft = 1, graphicsSSAO = 3, textureFilteringMode = 5, weatherDensity = 3, useMaxFPS = "0", maxFPS = 0 }
+	store = saved and saved.store or { RenderScale = 0.75, shadowSoft = 1, graphicsSSAO = 3, textureFilteringMode = 5, weatherDensity = 3, useMaxFPS = "0", maxFPS = 0 }
 	for k, v in pairs(values or {}) do store[k] = v end
 	local handlers = {}
 	local n = { commands = {}, logs = {}, fired = {}, writes = {}, switching = {}, created = {}, assigned = {}, held = {} }
@@ -49,7 +50,7 @@ local function fresh(values, smartOn)
 	function n.plain(v) return v end
 	function n.InCombat() return false end
 	function n.Get(cvar) return store[cvar] ~= nil and tostring(store[cvar]) or nil end
-	n.db = { options = { switching = true }, smart = { enabled = false, target = 60, scaleFloor = 0.6, learned = {} }, unsupported = {} }
+	n.db = saved and saved.db or { options = { switching = true }, smart = { enabled = false, target = 60, scaleFloor = 0.6, learned = {} }, unsupported = {} }
 	n.Catalog = {
 		LIST = LIST,
 		PRIOR = { RenderScale = 6, shadowSoft = 11, graphicsSSAO = 2.5 },
@@ -364,6 +365,297 @@ do
 	local flipped = false
 	for i = 2, #ns.switching do flipped = flipped or ns.switching[i] == true end
 	check("restore: switching stays off", ns.db.options.switching == false and not flipped, #ns.switching)
+end
+
+-- Measure this machine: a model with known gains per step (SSAO 2.5%, render scale 6% per 5%, soft shadows 11%).
+local GAINS = { graphicsSSAO = 2.5, RenderScale = 6, shadowSoft = 11 }
+local function machine(drift)
+	return function(s)
+		local jitter = 1 + 0.004 * math.sin(T * 7.3)
+		-- drift: a steady climb from 33 s, once render scale (11-33 s) is measured.
+		local ramp = drift and 1 + drift * math.max(0, T - 1033) or 1
+		return 50 * jitter * ramp * 1.025 ^ (3 - s.graphicsSSAO) * 1.06 ^ ((0.75 - s.RenderScale) / 0.05) * 1.11 ^ (1 - s.shadowSoft)
+	end
+end
+local speed = 0
+local function measuring(values, smartOn)
+	local C = fresh(values, smartOn)
+	speed = 0
+	GetUnitSpeed = function() return speed end
+	local got = {}
+	ns.Smart.Measure = function(cvar, gain) got[cvar] = gain; return true end
+	return C, got
+end
+local function knobsBack() return near(store.RenderScale, 0.75) and store.shadowSoft == 1 and store.graphicsSSAO == 3 end
+
+do
+	local C, got = measuring({ useTargetFPS = 1 })
+	check("measure: starts", C.Measure() == true)
+	check("measure: switching paused, game Target FPS off", ns.switching[1] == false and store.useTargetFPS == 0)
+	local s = C.State()
+	check("measure: state", s.running and s.measure and s.measure.index == 1 and s.measure.total == 3 and s.measure.cvar == "RenderScale" and s.measure.label == "Render scale" and s.hint == "Stand still outdoors with a wide view for about 6 minutes")
+	local first = s.measure.seconds
+	check("measure: Find my best settings can't start alongside", C.Start(60) == false and C.Measure() == false)
+	check("measure: Finish has nothing to finish", C.Finish() == nil)
+	run(36, machine())
+	s = C.State()
+	check("measure: state advances", s.measure.index == 2 and s.measure.cvar == "graphicsSSAO" and s.measure.seconds < first, s.measure.index)
+	check("measure: one lever off at a time", near(store.RenderScale, 0.75) and store.graphicsSSAO == 2 and store.shadowSoft == 1, store.graphicsSSAO)
+	run(50, machine())
+	for cvar, gain in pairs(GAINS) do check("measure: " .. cvar .. " within 1 point", near(got[cvar], gain, 1), got[cvar]) end
+	check("measure: heavy and non-lever settings untouched", got.textureFilteringMode == nil and #writesOf("textureFilteringMode") == 0 and #writesOf("weatherDensity") == 0)
+	check("measure: done", not C.State().running)
+	check("measure: settings back", knobsBack())
+	check("measure: switching and game Target FPS back, smart stays off", not ns.Smart.Enabled() and ns.switching[#ns.switching] == true and store.useTargetFPS == 1)
+	check("measure: summary", ns.logs[#ns.logs] == "Measured 3 settings. Biggest: Soft shadows 11%, Render scale 6%.", ns.logs[#ns.logs])
+end
+
+-- A lever already at its lowest steps up; the gain is the loss with the sign flipped.
+do
+	local C, got = measuring({ shadowSoft = 0 })
+	C.Measure()
+	run(100, function(s) return machine()(s) / 1.11 end)
+	check("measure: at its lowest it steps up", near(got.shadowSoft, 11, 1) and #writesOf("shadowSoft") == 2 and writesOf("shadowSoft")[1] == 1, got.shadowSoft)
+	check("measure: and back down", store.shadowSoft == 0)
+end
+
+-- A frame cap within 5% of the fps: refused with the reason, nothing written (maxFPS least of all).
+do
+	local reason = "FPS is at your frame cap (60). Turn the cap off for the measurement, or measure in a heavier place."
+	local C, got = measuring()
+	ns.Smart.Limit = function() return 60 end
+	GetFramerate = function() return 59.9 end
+	local ok, why = C.Measure()
+	check("cap: refused at start", ok == false and why == reason, why)
+	check("cap: nothing changed", not C.State().running and #ns.writes == 0 and #ns.switching == 0)
+	GetFramerate = nil
+	check("cap: unknown fps at start", C.Measure() == true)
+	run(12, 59.94)
+	check("cap: ends at the first reading with the reason", not C.State().running and ns.logs[#ns.logs] == reason and next(got) == nil, ns.logs[#ns.logs])
+	check("cap: never lifts the cap", #writesOf("maxFPS") == 0 and #writesOf("useMaxFPS") == 0 and #writesOf("graphicsSSAO") == 0)
+	C, got = measuring()
+	ns.Smart.Limit = function() return 144 end
+	C.Measure()
+	run(100, machine())
+	check("cap: far under the cap it measures", near(got.shadowSoft, 11, 1))
+end
+
+-- Moving more than 2 s ends it with every setting put back; results so far are kept.
+do
+	local C, got = measuring(nil, true)
+	C.Measure()
+	check("move: smart off during", not ns.Smart.Enabled())
+	run(36, machine())
+	speed = 7
+	run(2, machine())
+	speed = 0
+	run(1, machine())
+	check("move: 2 s of moving is not the end", C.State().running)
+	speed = 7
+	run(4, machine())
+	check("move: more than 2 s ends it", not C.State().running)
+	check("move: settings back", knobsBack(), store.RenderScale)
+	check("move: smart back on", ns.Smart.Enabled())
+	check("move: results so far kept", near(got.RenderScale, 6, 1) and got.graphicsSSAO == nil)
+	check("move: says why", ns.logs[#ns.logs] == "Measuring stopped: you moved. Your settings are back as they were. The 1 measured so far are kept.", ns.logs[#ns.logs])
+	speed = 7
+	check("move: refuses to start while moving", C.Measure() == false)
+end
+
+-- Render scale first: a place limited by the processor (render scale gains nothing) stops at once and stores nothing.
+do
+	local C, got = measuring()
+	C.Measure()
+	run(100, function(s) return machine()(s) / 1.06 ^ ((0.75 - s.RenderScale) / 0.05) end)
+	check("cpu: stops after render scale", not C.State().running and #writesOf("graphicsSSAO") == 0 and #writesOf("shadowSoft") == 0 and #writesOf("RenderScale") == 2)
+	check("cpu: stores nothing", next(got) == nil)
+	check("cpu: says why", ns.logs[#ns.logs] == "This place is limited by your processor, so settings show no cost here. Measure again outdoors with a wide view.", ns.logs[#ns.logs])
+	check("cpu: settings back", knobsBack())
+end
+
+-- Render scale drifting is retried at once and still gates the rest (its baselines are read at 11-19 and 25-33 s).
+local function noScale(s) return machine()(s) / 1.06 ^ ((0.75 - s.RenderScale) / 0.05) end
+local function halfScale(s) return noScale(s) * 1.04 ^ ((0.75 - s.RenderScale) / 0.05) end
+for _, case in ipairs({
+	{ "scale drift then cpu", noScale, 1, "This place is limited by your processor, so settings show no cost here. Measure again outdoors with a wide view." },
+	{ "scale drift twice", noScale, 2, "FPS moved too much here to measure. Try again outdoors with a wide view, standing still." },
+	{ "scale drift then 4%", halfScale, 1 },
+}) do
+	local name, model, drifts, summary = case[1], case[2], case[3], case[4]
+	local C, got = measuring()
+	C.Measure()
+	-- A lasting 10% step during each of the first `drifts` second baselines.
+	run(160, function(s) return model(s) * 1.1 ^ ((T > 1027 and 1 or 0) + (drifts > 1 and T > 1049 and 1 or 0)) end)
+	check(name .. ": over", not C.State().running and knobsBack())
+	check(name .. ": render scale tried right away", writesOf("RenderScale")[3] and #writesOf("graphicsSSAO") == (summary and 0 or 2), #writesOf("graphicsSSAO"))
+	if summary then
+		check(name .. ": stores nothing", next(got) == nil)
+		check(name .. ": says why", ns.logs[#ns.logs] == summary, ns.logs[#ns.logs])
+	else
+		check(name .. ": measures the rest", near(got.RenderScale, 4, 1) and near(got.graphicsSSAO, 2.5, 1) and near(got.shadowSoft, 11, 1), got.RenderScale)
+	end
+end
+
+-- A lever that drifts once goes to the end of the run and is measured there.
+do
+	local C, got = measuring()
+	local order = {}
+	ns.Smart.Measure = function(cvar, gain) got[cvar] = gain; order[#order + 1] = cvar; return true end
+	C.Measure()
+	-- The scene changes for good during SSAO's second baseline: only SSAO's two baselines differ.
+	run(140, function(s) return machine()(s) * (T > 1047 and 1.1 or 1) end)
+	check("drift once: SSAO measured after the others", order[1] == "RenderScale" and order[2] == "shadowSoft" and order[3] == "graphicsSSAO", table.concat(order, " "))
+	check("drift once: within 1 point", near(got.graphicsSSAO, 2.5, 1) and #writesOf("graphicsSSAO") == 4, got.graphicsSSAO)
+	check("drift once: done, nothing skipped", not C.State().running and ns.logs[#ns.logs] == "Measured 3 settings. Biggest: Soft shadows 11%, Render scale 6%.", ns.logs[#ns.logs])
+end
+
+-- Combat, a loading screen and a place change end it the same way.
+for _, case in ipairs({
+	{ "combat", function() ns.Fire("FSG_COMBAT_START") end, "you entered combat" },
+	{ "combat second", function() ns.InCombat = function() return true end end, "you entered combat" },
+	{ "loading", function() ns.Fire("PLAYER_LEAVING_WORLD") end, "a loading screen" },
+	{ "place", function() goTo("outdoor") end, "you changed place" },
+}) do
+	local name, cause, why = case[1], case[2], case[3]
+	local C = measuring()
+	C.Measure()
+	run(36, machine())
+	cause()
+	run(2, machine())
+	check(name .. ": ends", not C.State().running)
+	check(name .. ": settings back (or held for the fight's end)", knobsBack() or (#ns.held > 0 and ns.held[#ns.held][1] == "graphicsSSAO"), store.RenderScale)
+	check(name .. ": says why", ns.logs[#ns.logs]:find(why, 1, true) ~= nil, ns.logs[#ns.logs])
+	check(name .. ": no writes after", #ns.writes == 0 or ns.writes[#ns.writes][1] ~= "shadowSoft")
+end
+
+-- Baselines more than 5% apart: measured once more, then skipped.
+do
+	local C, got = measuring()
+	C.Measure()
+	run(200, machine(0.006))
+	check("drift: every lever tried twice", #writesOf("graphicsSSAO") == 4 and #writesOf("shadowSoft") == 4, #writesOf("graphicsSSAO"))
+	check("drift: only render scale stored", near(got.RenderScale, 6, 1) and got.graphicsSSAO == nil and got.shadowSoft == nil)
+	check("drift: says so", ns.logs[#ns.logs] == "Measured 1 setting. Biggest: Render scale 6%. 2 could not be measured: fps moved too much.", ns.logs[#ns.logs])
+end
+
+-- Smart.Measure missing (the halves merge later): the run still completes.
+do
+	local C = measuring()
+	ns.Smart.Measure = nil
+	C.Measure()
+	run(100, machine())
+	check("no store: completes and restores", not C.State().running and knobsBack())
+end
+
+-- Slash commands and Stop.
+do
+	local C, got = measuring()
+	ns.commands.measure()
+	check("slash: measure", C.State().running and ns.logs[#ns.logs]:find("Measuring this machine", 1, true) == 1)
+	run(36, machine())
+	ns.commands.stop()
+	check("slash: stop", not C.State().running and knobsBack() and ns.logs[#ns.logs] == "Stopped measuring. Your settings are back as they were." and got.RenderScale)
+	ns.commands.findbest("60")
+	ns.commands.measure()
+	check("slash: measure refused while Find my best settings runs", ns.logs[#ns.logs] == "Can't measure: already running" and C.State().target == 60 and not C.State().measure)
+	ns.commands.stop()
+end
+GetUnitSpeed = function() return 7 end
+
+-- A run cut off without PLAYER_LOGOUT (crash, force quit) is undone at the next load; a run that ends leaves no undo.
+do
+	local C = measuring({ useTargetFPS = 1 }, true)
+	C.Measure()
+	run(36, machine())
+	local undo = ns.db.calibrateUndo
+	check("undo: saved while measuring", undo and undo.smart == true and undo.switching == true and undo.targetFPS == 1 and near(undo.values.RenderScale, 0.75))
+	check("undo: a lever is a step off", store.graphicsSSAO == 2)
+	local values = {}
+	for k, v in pairs(undo.values) do values[k] = v end
+	fresh(nil, false, { db = ns.db, store = store })
+	local back = true
+	for k, v in pairs(values) do back = back and near(store[k], v) end
+	check("undo: measurement values back", back and near(store.RenderScale, 0.75) and store.useTargetFPS == 1)
+	check("undo: switching and Smart mode as before", ns.db.options.switching == true and ns.Smart.Enabled())
+	check("undo: gone, said once", ns.db.calibrateUndo == nil and ns.logs[#ns.logs] == "Put back the settings a measurement had changed when the game closed.", ns.logs[#ns.logs])
+end
+do
+	local C = fresh()
+	C.Start(60)
+	run(30, 40)
+	check("undo: Find my best settings cut something", store.RenderScale < 0.75 and ns.db.calibrateUndo and ns.db.calibrateUndo.smart == nil)
+	fresh(nil, false, { db = ns.db, store = store })
+	check("undo: Find my best settings undone", knobsBack() and ns.db.options.switching == true and not ns.Smart.Enabled() and ns.db.calibrateUndo == nil)
+end
+do
+	local C = fresh()
+	C.Start(60)
+	run(30, 40)
+	local fighting = true
+	fresh(nil, false, { db = ns.db, store = store })
+	check("undo: reloaded once more (nothing left)", ns.db.calibrateUndo == nil)
+	ns.db.calibrateUndo = { values = { RenderScale = 0.75 }, switching = true }
+	store.RenderScale = 0.6
+	ns.InCombat = function() return fighting end
+	ns.Fire("FSG_READY")
+	check("undo: waits out a fight", near(store.RenderScale, 0.6) and ns.db.calibrateUndo ~= nil)
+	fighting = false
+	ns.Fire("FSG_COMBAT_END")
+	check("undo: then puts back", near(store.RenderScale, 0.75) and ns.db.calibrateUndo == nil)
+end
+do
+	local C = measuring()
+	C.Measure()
+	run(100, machine())
+	check("undo: a finished measurement leaves none", not C.State().running and ns.db.calibrateUndo == nil)
+	C = fresh()
+	C.Start(60)
+	C.Stop()
+	check("undo: a stopped run leaves none", ns.db.calibrateUndo == nil)
+	C.Start(60)
+	run(40, 40)
+	C.Finish()
+	check("undo: a finished run leaves none", ns.db.calibrateUndo == nil)
+end
+GetUnitSpeed = function() return 7 end
+
+-- The overlay: the setting being measured, the hint, Stop, and the summary at the end.
+do
+	local C = measuring()
+	local made = {}
+	local function fake()
+		local o = { shown = false, text = "" }
+		made[#made + 1] = o
+		return setmetatable(o, { __index = function(_, k)
+			if k == "SetText" then return function(self, t) self.text = t end end
+			if k == "GetText" then return function(self) return self.text end end
+			if k == "Show" then return function(self) self.shown = true end end
+			if k == "Hide" then return function(self) self.shown = false end end
+			if k == "IsShown" then return function(self) return self.shown end end
+			if k == "SetShown" then return function(self, v) self.shown = not not v end end
+			if k == "GetStringHeight" then return function() return 12 end end
+			if k == "CreateFontString" or k == "CreateTexture" then return function() return fake() end end
+			return function() end
+		end })
+	end
+	local sampler, message = CreateFrame, nil
+	CreateFrame = fake
+	UIParent, InCombatLockdown, GetFramerate = fake(), function() return false end, function() return 50 end
+	ns.UI = { L = { STOP = "Stop", OK = "OK", FINISH = "Finish", CHANGES = "Changes", CAL_PAD = "", CAL_TITLE = "%d", CAL_FPS = "Now: %d fps" }, DialogArt = function() end, DialogButton = fake, Pad = function() return false end, ShowMessage = function(text) message = text end }
+	assert(loadfile(dir .. "/Panel/Calibrate.lua"))("ForeverSmartGraphics", ns)
+	C.Measure()
+	CreateFrame = sampler
+	local f = ns.UI.Calibrate.Frame()
+	check("overlay: shown with the setting", f and f.shown and f.title.text == "Measuring 1 of 3: Render scale", f and f.title.text)
+	check("overlay: hint, Stop, no Finish", f.hint.text == "Stand still outdoors with a wide view for about 6 minutes" and f.stop.text == "Stop" and not f.finish.shown)
+	run(100, machine())
+	check("overlay: gone at the end", not f.shown)
+	check("overlay: the summary", message == "Measured 3 settings. Biggest: Soft shadows 11%, Render scale 6%.", message)
+	message = nil
+	C.Measure()
+	C.Stop()
+	check("overlay: no message after Stop", message == nil and not f.shown)
+	GetFramerate, UIParent, InCombatLockdown = nil, nil, nil
 end
 
 -- The game font draws U+2192 and U+2212 as squares.

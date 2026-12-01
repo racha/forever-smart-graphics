@@ -1,8 +1,9 @@
 -- Forever Smart Graphics "Locations" page. Row pattern adapted from Forever Controller
--- Tweaks' Tweaks tab (MIT, same author). Switch by location; one table of location types, each with its profile and its
--- Smart goal (greyed while Smart mode is off); specific places, each with its profile and a Remove button, and Add
--- this place. A dropdown opens with a click or A; its arrows or D-pad left/right step it, and past its end the focus
--- moves on to the row's next control. X or a right-click removes a place.
+-- Tweaks' Tweaks tab (MIT, same author). Switch by location; Different goal per kind of place; one table of location
+-- types, each with its profile and, while that box is ticked, its Smart goal (greyed while Smart mode is off); specific
+-- places, each with its profile and a Remove button, and Add this place. A dropdown opens with a click or A; its arrows
+-- or D-pad left/right step it, and past its end the focus moves on to the row's next control. X or a right-click
+-- removes a place.
 local _, ns = ...
 local UI = ns.UI
 local L = UI.L
@@ -137,6 +138,22 @@ local function openLocationMode(row, key)
 	UI.OpenChoice(window, row.second, modeChoices(), locationMode(key), function(picked) setLocationMode(key, picked.id) end, row.second)
 end
 
+-- Different goal per kind of place: the Smart goal column shows only while it is ticked. It reads ticked while any
+-- type has its own goal; unticking clears them all.
+local perKind
+
+local function perKindOn() return perKind or next(ns.db.smart.goals or {}) ~= nil end
+
+local function togglePerKind()
+	perKind = not perKindOn()
+	if not perKind then
+		local keys = {}
+		for key in pairs(ns.db.smart.goals or {}) do keys[#keys + 1] = key end
+		for _, key in ipairs(keys) do ns.Smart.SetLocationGoal(key, nil) end
+	end
+	refresh()
+end
+
 local function placeItems()
 	local items = {}
 	for key, override in pairs(ns.db.overrides) do items[#items + 1] = { key = key, name = override.name or key, profile = override.profile } end
@@ -187,6 +204,12 @@ local function build(content, win)
 	UI.RowCheckbox(page.toggle, toggleSwitching)
 	page.toggle.onClick = toggleSwitching
 	UI.RowHint(page.toggle, L.SWITCHING_HINT, page.toggle.control)
+	if UI.SmartList("goal") then
+		page.perKind = UI.SettingRow(content, L.COLUMN_STYLE)
+		UI.RowCheckbox(page.perKind, togglePerKind)
+		page.perKind.onClick = togglePerKind
+		UI.RowHint(page.perKind, L.PER_KIND, page.perKind.control)
+	end
 	page.typeSection = UI.Section(content, L.LOCATION_TYPES)
 	caption(page.typeSection, L.COLUMN_PROFILE, CAPTION_PROFILE_X)
 	page.styleCaption = caption(page.typeSection, L.COLUMN_STYLE, CAPTION_STYLE_X)
@@ -239,10 +262,20 @@ local function refreshPage(content)
 	UI.SetRowEnabled(content.toggle, not busy)
 	if not busy then nodes[1] = UI.Node(window, content.toggle, toggleSwitching, { cursorX = N.LABEL_X - 6, onFocus = UI.RowFocus(content.toggle), tipRegion = content.toggle.tipAnchor, tip = { title = L.SWITCHING, lines = { L.SWITCHING_TIP }, side = "above" } }) end
 
-	flow:Add(content.typeSection, N.SECTION_H, 0)
 	local styleOn = smartOn()
+	local split = content.perKind and perKindOn()
+	if content.perKind then
+		local can = switching and styleOn
+		content.perKind.control:Set(split)
+		UI.SetRowEnabled(content.perKind, can)
+		flow:Add(content.perKind, N.ROW_H)
+		if can then nodes[#nodes + 1] = UI.Node(window, content.perKind, togglePerKind, { cursorX = N.LABEL_X - 6, onFocus = UI.RowFocus(content.perKind), tipRegion = content.perKind.tipAnchor, tip = { title = L.PER_KIND, lines = { L.PER_KIND_TIP }, side = "above" } }) end
+	end
+
+	flow:Add(content.typeSection, N.SECTION_H, 0)
 	content.styleCaption:SetText(styleOn and L.COLUMN_STYLE or L.COLUMN_STYLE_OFF)
 	content.styleCaption:SetFontObject(styleOn and "GameFontNormalSmall" or "GameFontDisableSmall")
+	content.styleCaption:SetShown(split)
 	local typeOptions = choices(false)
 	local styles = UI.SmartList("goal") and modeChoices()
 	for i, key in ipairs(ns.Location.KEYS) do
@@ -258,11 +291,12 @@ local function refreshPage(content)
 			local at = modeIndex(styles, locationMode(key))
 			row.second:Set(styles[at].name, at == 1, at == #styles)
 			row.second:SetEnabledState(switching and styleOn)
+			row.second:SetShown(split)
 		end
 		if switching then
 			-- Y jumps to the row's Smart goal, so a pad reaches it without stepping the profile.
 			local goalNode
-			local toGoal = row.second and styleOn and {
+			local toGoal = row.second and styleOn and split and {
 				prompts = { { "PAD4", L.COLUMN_STYLE } },
 				onKey = function(pressed)
 					if pressed ~= "PAD4" then return end

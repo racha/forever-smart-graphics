@@ -1,6 +1,15 @@
 -- Where the player is: a location type (city, outdoor, dungeon…) and a specific place key for overrides.
 -- Fires FSG_LOCATION(loc, prev, loading) 0.3 s after the last zone event, only when the type or place changed
--- (always once after login). Inns count as city: IsResting() is the only city test the game gives, so a step between
+-- (always once after login). A loading screen reads the place at once, in its PLAYER_ENTERING_WORLD frame, so the
+-- writes land behind the screen; the debounced pass still looks again in case the map was not known yet.
+-- Outside an instance a read is a place only at zone level: at a loading screen the game can still report the
+-- continent map with no zone name (a hearth to Thunder Bluff read map:1414 Kalimdor), so Location looks again every
+-- 0.2 s and on ZONE_CHANGED_NEW_AREA, up to 5 s, and the first zone-level read fires as the loading one.
+-- "Loading" means the screen is up: from PLAYER_LEAVING_WORLD or PLAYER_ENTERING_WORLD until LOADING_SCREEN_DISABLED
+-- (3 s after PLAYER_ENTERING_WORLD if that never comes). A place that arrives after the screen lifted is an in-world
+-- change, so its heavy settings take the countdown. After a hearth the zone often arrives seconds after the screen:
+-- the bind location's name, matched to a place or a zone Smart mode remembers, stands in for it at once.
+-- Inns count as city: IsResting() is the only city test the game gives, so a step between
 -- city and open world without a loading screen counts only once it held for 3 s.
 -- scenario/neighborhood/interior don't exist on Forever; they fall back to dungeon/city in case the client reports one.
 local _, ns = ...
@@ -11,6 +20,12 @@ Location.KEYS = { "city", "outdoor", "dungeon", "raid", "battleground", "arena" 
 Location.LABELS = { city = "City", outdoor = "Open world", dungeon = "Dungeon", raid = "Raid", battleground = "Battleground", arena = "Arena" }
 
 local DEBOUNCE, SETTLE = 0.3, 3
+local POLL, POLL_LIMIT = 0.2, 5
+local SCREEN_FALLBACK, HEARTH_WINDOW = 3, 20
+-- Hearthstone and Astral Recall. The hearthstone toys' spell ids are not in the game's UI source.
+local HEARTH = { [8690] = true, [556] = true }
+-- Enum.UIMapType: Cosmic 0, World 1, Continent 2, Zone 3, Dungeon 4, Micro 5, Orphan 6.
+local ZONE_TYPE = 3
 local RESTING_KEYS = { city = true, outdoor = true }
 local BY_TYPE = { party = "dungeon", raid = "raid", pvp = "battleground", arena = "arena", scenario = "dungeon", neighborhood = "city", interior = "city" }
 
@@ -42,10 +57,13 @@ function Location.Read()
 	local info = not inside and mapID and call(C_Map and C_Map.GetMapInfo, mapID)
 	local parent = type(info) == "table" and tonumber(ns.plain(info.parentMapID))
 	local parentKey = parent and parent > 0 and "map:" .. parent or nil
-	return { key = key, overrideKey = overrideKey, parentKey = parentKey, name = place, mapID = mapID, instanceID = instanceID, instanceType = instanceType or "none", difficultyID = difficultyID }
+	local zoneType = tonumber(ns.plain(Enum and Enum.UIMapType and Enum.UIMapType.Zone)) or ZONE_TYPE
+	local mapType = type(info) == "table" and tonumber(ns.plain(info.mapType))
+	local isPlace = inside or not not (mapID and text(GetRealZoneText) and not (mapType and mapType < zoneType))
+	return { isPlace = isPlace, key = key, overrideKey = overrideKey, parentKey = parentKey, name = place, mapID = mapID, instanceID = instanceID, instanceType = instanceType or "none", difficultyID = difficultyID }
 end
 
-local current, loadingSeen, dueAt, settleAt
+local current, dueAt, settleAt, waitUntil, screenUntil, hearthAt
 
 function Location.Current()
 	current = current or Location.Read()
@@ -72,10 +90,41 @@ end
 local fired = false
 local flush
 
-local function check()
-	local now = Location.Read()
-	local prev, loading = current, loadingSeen
-	local resting = fired and prev and not loading and prev.key ~= now.key and RESTING_KEYS[prev.key] and RESTING_KEYS[now.key]
+-- True while a loading screen's place is not known yet (the continent map, no zone name).
+function Location.Waiting() return not not waitUntil end
+
+-- True while the loading screen is up, so a write cannot be seen.
+function Location.ScreenUp() return not not screenUntil and GetTime() < screenUntil end
+
+local function same(a, b) return a:lower():match("^%s*(.-)%s*$") == b:lower():match("^%s*(.-)%s*$") end
+
+-- The place the hearth leads to: the bind location's name matched to a place with its own profile or a zone Smart
+-- mode remembers. An inn counts as city, as everywhere else.
+local function hearthGuess()
+	local bind = text(GetBindLocation)
+	if not bind then return nil end
+	local db = ns.db
+	for key, entry in pairs(db.overrides) do
+		if key:find("^map:") and same(entry.name, bind) then return { isPlace = true, guess = true, key = "city", overrideKey = key, name = entry.name, instanceType = "none" } end
+	end
+	for key, area in pairs(type(db.smart.areas) == "table" and db.smart.areas or {}) do
+		if key:find("^map:%d+$") and type(area.name) == "string" and same(area.name, bind) then
+			return { isPlace = true, guess = true, key = RESTING_KEYS[area.locKey] and area.locKey or "city", overrideKey = key, name = area.name, instanceType = "none" }
+		end
+	end
+end
+
+local function check(guess)
+	local now = guess or Location.Read()
+	if not now.isPlace and waitUntil and GetTime() < waitUntil - 0.01 then return end
+	if not now.isPlace and not waitUntil then return end
+	-- A guess stands until a real zone-level read: after POLL_LIMIT it is kept rather than a continent read.
+	local arrived = not not waitUntil
+	if not guess then waitUntil = nil end
+	if not now.isPlace and current and current.guess then return end
+	local prev, loading = current, now.isPlace and Location.ScreenUp()
+	-- The inn rule is for a step without a loading screen; a place that arrives late after one is not that.
+	local resting = fired and prev and not loading and not arrived and prev.key ~= now.key and RESTING_KEYS[prev.key] and RESTING_KEYS[now.key]
 	if not resting then settleAt = nil end
 	if resting and not settleAt then
 		settleAt, dueAt = GetTime() + SETTLE, GetTime() + SETTLE
@@ -83,7 +132,7 @@ local function check()
 	end
 	if resting and GetTime() < settleAt - 0.01 then return end
 
-	settleAt, loadingSeen = nil, false
+	settleAt = nil
 	current = now
 	if fired and prev and prev.key == now.key and prev.overrideKey == now.overrideKey then return end
 
@@ -107,8 +156,38 @@ local function schedule()
 	if idle then C_Timer.After(DEBOUNCE, flush) end
 end
 
+local function poll()
+	if not waitUntil then return end
+	check()
+	if waitUntil then C_Timer.After(POLL, poll) end
+end
+
+-- After POLL_LIMIT the read is taken as it is, so a place the game never reports at zone level still gets a profile.
+ns.On("PLAYER_LEAVING_WORLD", function() screenUntil = math.huge end)
+ns.On("LOADING_SCREEN_DISABLED", function() screenUntil = nil end)
+ns.On("UNIT_SPELLCAST_SUCCEEDED", function(unit, _, spellID)
+	if ns.plain(unit) == "player" and HEARTH[tonumber(ns.plain(spellID))] then hearthAt = GetTime() end
+end)
+
 ns.On("PLAYER_ENTERING_WORLD", function()
-	loadingSeen = true
+	ns.debug("PLAYER_ENTERING_WORLD")
+	local now = GetTime()
+	screenUntil = now + SCREEN_FALLBACK
+	local idle = not waitUntil
+	waitUntil = now + POLL_LIMIT
+	check()
+	local guess = waitUntil and hearthAt and now - hearthAt <= HEARTH_WINDOW and hearthGuess()
+	hearthAt = nil
+	if guess then
+		ns.debug("location after a hearth: %s", guess.name)
+		check(guess)
+	end
+	if waitUntil then ns.debug("location not known yet, looking again") end
+	if waitUntil and idle then C_Timer.After(POLL, poll) end
 	schedule()
 end)
-for _, event in ipairs({ "ZONE_CHANGED_NEW_AREA", "ZONE_CHANGED", "ZONE_CHANGED_INDOORS", "PLAYER_UPDATE_RESTING" }) do ns.On(event, schedule) end
+ns.On("ZONE_CHANGED_NEW_AREA", function()
+	if waitUntil then check() end
+	schedule()
+end)
+for _, event in ipairs({ "ZONE_CHANGED", "ZONE_CHANGED_INDOORS", "PLAYER_UPDATE_RESTING" }) do ns.On(event, schedule) end

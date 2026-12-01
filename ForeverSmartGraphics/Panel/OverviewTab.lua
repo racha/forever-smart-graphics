@@ -2,7 +2,7 @@
 -- Forever Controller Tweaks' Tweaks tab (MIT, same author). One sentence says where you are and why this profile is
 -- in use; at most one notice (Find my best settings running, switching off, a heavy change waiting, Smart adjust
 -- running, this place lagged); then the controls for the common goals: the profile here and its quality preset,
--- Smart mode with its target, goal and pace, Find my best settings, and a summary of the location types.
+-- Smart mode with its target, cap, goal and pace checkbox, Find my best settings, and a summary of the location types.
 local _, ns = ...
 local UI = ns.UI
 local L = UI.L
@@ -83,6 +83,7 @@ local function toggleSmart()
 	if calibrating() then return end
 	ns.Smart.SetEnabled(not ns.Smart.Enabled())
 	refresh()
+	UI.OfferMeasure(window, ns.log)
 end
 
 local TARGET_MIN, TARGET_MAX, TARGET_STEP = 20, 240, 5
@@ -229,9 +230,10 @@ local function build(content, win)
 		UI.RowHint(page.smart, L.SMART_HINT, page.smart.control)
 		page.target = UI.SettingRow(content, L.TARGET)
 		UI.RowSlider(page.target, TARGET_MIN, TARGET_MAX, TARGET_STEP, nudgeTarget, setTarget)
-		for _, kind in ipairs({ "goal", "pace" }) do
-			if UI.SmartList(kind) then page[kind] = UI.SmartPicker(window, content, kind, refresh) end
-		end
+		page.cap = UI.CapRow(window, content, refresh)
+		if UI.SmartList("goal") then page.goal = UI.SmartPicker(window, content, "goal", refresh) end
+		page.pace = UI.PaceRow(window, content, refresh)
+		page.limitLines = UI.BottleneckLines(content)
 	end
 	if ns.Calibrate then
 		page.calibrate = UI.SettingRow(content, L.CALIBRATE)
@@ -353,10 +355,12 @@ local function refreshPage(content)
 		UI.SetRowEnabled(content.target, not off)
 		flow:Add(content.target, N.ROW_H)
 		if not off then nodes[#nodes + 1] = rowNode(content.target, nil, { title = L.TARGET, lines = { L.TARGET_TIP, UI.ByMode(L.STEPPER_TIP, L.SLIDER_TIP_MOUSE) }, side = "above" }, { noSide = true, onDir = nudgeTarget }) end
+		if content.cap then content.cap.Draw(flow, nodes, not off) end
 
 		for _, kind in ipairs({ "goal", "pace" }) do
 			if content[kind] then content[kind].Draw(flow, nodes, smartOn and not (busy or off)) end
 		end
+		UI.DrawBottleneck(flow, content.limitLines)
 	end
 	if content.calibrate then
 		UI.SetRowEnabled(content.calibrate, not (busy or off))
