@@ -279,4 +279,29 @@ hop(15, true)
 hop(15, false, true)
 io.write(string.format("   writes in pulls %d\n", fightWrites))
 
+io.write("\nM3 uncapped strong PC (raw 175, each second +-14%), target 60, Fidelity, Render scale maximum 150%; learning\n" ..
+	"starts over\n")
+swing = 0
+W.slash("target 60")
+W.slash("goal fidelity")
+W.slash("maxscale 150")
+db.smart.ceiling = nil
+ns.Smart.ResetLearning()
+zone(1436, "Westfall")
+mark = #writes
+local before = {}
+for k, v in pairs(W.cvars) do before[k] = tonumber(v) end
+local function strong(seconds)
+	for _ = 1, seconds do
+		local fps = raw(175) * (1 + noise() / 0.3 * 0.14)
+		W.fps = fps
+		W.advance(1, 1 / fps)
+	end
+end
+strong(600); since("first 10 min", 30)
+strong(1200); since("next 20 min", 30)
+local ups = 0
+for k, v in pairs(before) do if tonumber(W.cvars[k]) and tonumber(W.cvars[k]) > v + 1e-6 then ups = ups + 1 end end
+io.write(string.format("   settings above where they started: %d; fps now %s, goal %s\n", ups, tostring(ns.Smart.State().fps), tostring(ns.Smart.State().goal)))
+
 for _, line in ipairs(W.log) do if line:find("error") or line:find("skipped") then io.write("CHAT ERROR: " .. line .. "\n") end end

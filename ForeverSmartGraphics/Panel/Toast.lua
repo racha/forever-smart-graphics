@@ -28,12 +28,15 @@ local slots = {}
 local Notify = {}
 UI.Notify = Notify
 
--- The saved place is the top-left corner as fractions of the screen (fx, fy from the bottom left), so a UI scale or
--- resolution change keeps it where it was. Anything else (an old absolute x/y included) repairs to the default.
+-- The saved place is the top centre as fractions of the screen (cx, fy from the bottom left), so a wider notice grows
+-- out from its middle and a UI scale or resolution change keeps it where it was. An older save of the top-left corner
+-- (fx) moves to the centre once; anything else (an old absolute x/y included) repairs to the default.
 local function position()
 	local options = ns.db.options
 	local pos = options.notifyPos
-	local valid = type(pos) == "table" and tonumber(pos.fx) and tonumber(pos.fy) and pos.fx >= 0 and pos.fx <= 1 and pos.fy >= 0 and pos.fy <= 1
+	local width = UIParent:GetWidth()
+	if type(pos) == "table" and tonumber(pos.fx) and pos.cx == nil and width > 0 then pos.cx, pos.fx = math.min(1, pos.fx + frame:GetWidth() / 2 / width), nil end
+	local valid = type(pos) == "table" and tonumber(pos.cx) and tonumber(pos.fy) and pos.cx >= 0 and pos.cx <= 1 and pos.fy >= 0 and pos.fy <= 1
 	if pos ~= nil and not valid then options.notifyPos = nil end
 	return valid and pos
 end
@@ -41,7 +44,7 @@ end
 local function place()
 	frame:ClearAllPoints()
 	local pos = position()
-	if pos then return frame:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", pos.fx * UIParent:GetWidth(), pos.fy * UIParent:GetHeight()) end
+	if pos then return frame:SetPoint("TOP", UIParent, "BOTTOMLEFT", pos.cx * UIParent:GetWidth(), pos.fy * UIParent:GetHeight()) end
 	frame:SetPoint("TOP", UIParent, "TOP", 0, DEFAULT_Y)
 end
 
@@ -51,7 +54,7 @@ local function stopDrag()
 	frame:StopMovingOrSizing()
 	local left, top = frame:GetLeft(), frame:GetTop()
 	local width, height = UIParent:GetWidth(), UIParent:GetHeight()
-	if left and top and width > 0 and height > 0 then ns.db.options.notifyPos = { fx = left / width, fy = top / height } end
+	if left and top and width > 0 and height > 0 then ns.db.options.notifyPos = { cx = (left + frame:GetWidth() / 2) / width, fy = top / height } end
 	place()
 end
 

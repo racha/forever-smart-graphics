@@ -1418,7 +1418,7 @@ W.login()
 W.ns.db.limits.RenderScale, W.ns.db.limitSides.RenderScale = 1.5, "max"
 W.ns.db.unsupported.vrsValar = true
 local report = W.ns.Report()
-for line in report:gmatch("[^\n]+") do assert(line == "Forever Smart Graphics report" or line == "Settings now:" or line:find("^[%w%p ][^:]*: "), "label: value " .. line) end
+for line in report:gmatch("[^\n]+") do assert(line == "Forever Smart Graphics report" or line == "Settings now:" or line == "Health:" or line:find("^[%w%p ][^:]*: "), "label: value " .. line) end
 for _, want in ipairs({ "Addon version: 1.1.0", "Client: 1.60.1 build 12345, interface 16001", "Graphics API: metal", "Graphics cards: Apple M2 Pro",
 	"Window size: 2560 x 1440", "Render scale: 75% (this machine 33% to 200%)", "Frame cap: 73", "Background frame cap: off", "Vertical sync: off",
 	"Place: Mulgore (Open world, map:1412)", "Profile: Default (no profile set for this place)", "Smart mode: not loaded", "Machine limits: Render scale max 150%",
@@ -1769,5 +1769,173 @@ W.bind = "Astranaar"
 C_Map.IsCityMap = nil
 travel(W, 10)
 assert(#W.fired == 1 and W.ns.Location.Current().key == "city", "no IsCityMap: city")
+
+-- E1: a hidden cvar a profile set goes back even when the restore is held for combat or a heavy restore is
+-- replaced before it lands; the flag clears only once the cvar is back.
+local function cityWorld(values)
+	local C = new()
+	C.login()
+	C.run(4)
+	local P = C.ns.Profiles
+	P.Assign("city", P.Create("Town", values))
+	C.mapID, C.zone = 84, "Stormwind City"
+	C.fire("ZONE_CHANGED_NEW_AREA")
+	C.run(3.5)
+	C.ns.Apply.ApplyPending()
+	return C
+end
+W = cityWorld({ shadowSoft = 1 })
+assert(W.cvars.shadowSoft == "1" and W.ns.db.overridden.shadowSoft, "e1: the city's soft shadows")
+W.setCombat(true)
+W.mapID, W.zone = 1412, "Mulgore"
+W.fire("ZONE_CHANGED_NEW_AREA")
+W.run(3.5)
+assert(W.ns.Location.Current().key == "outdoor" and W.cvars.shadowSoft == "1", "e1: held in combat")
+W.setCombat(false)
+W.run(0.5)
+assert(W.cvars.shadowSoft == "0", "e1: back after combat")
+W.ns.Apply.Refresh("zone")
+assert(not W.ns.db.overridden.shadowSoft and W.cvars.shadowSoft == "0", "e1: the flag clears once it is back")
+W = cityWorld({ shadowTextureSize = 4096 })
+assert(W.cvars.shadowTextureSize == "4096", "e1: the city's shadow map")
+W.mapID, W.zone = 1412, "Mulgore"
+W.fire("ZONE_CHANGED_NEW_AREA")
+W.run(3.5)
+assert(W.ns.Apply.Pending() and W.cvars.shadowTextureSize == "4096", "e1: the heavy restore waits")
+W.mapID, W.zone = 1413, "The Barrens"
+W.fire("ZONE_CHANGED_NEW_AREA")
+W.run(0.5)
+assert(W.ns.Apply.Pending() and W.ns.Apply.Pending().values.shadowTextureSize == 2048, "e1: a new zone keeps the restore")
+W.ns.Apply.ApplyPending()
+assert(W.cvars.shadowTextureSize == "2048", "e1: back after a replaced heavy write")
+W.ns.Apply.Refresh("zone")
+assert(not W.ns.db.overridden.shadowTextureSize, "e1: then the flag clears")
+
+-- E2: outside writes never become the original in combat or behind a loading screen. They are counted as
+-- bursts for 600 s with the last cvar: one game-menu Apply is one, the game's follow-on writes after the addon's own
+-- write are none.
+W = new()
+W.login()
+W.run(4)
+local A = W.ns.Apply
+assert(A.OutsideWrites() == nil, "e2: none at login")
+W.setCombat(true)
+C_CVar.SetCVar("sunShafts", "0")
+W.setCombat(false)
+assert(W.ns.db.original.sunShafts == "1", "e2: a rival write in combat leaves the original")
+W.run(30)
+W.fire("PLAYER_LEAVING_WORLD")
+C_CVar.SetCVar("weatherDensity", "0")
+assert(W.ns.db.original.weatherDensity == "2", "e2: a rival write on a loading screen leaves the original")
+W.fire("PLAYER_ENTERING_WORLD", false, false)
+W.fire("LOADING_SCREEN_DISABLED")
+W.run(30)
+C_CVar.SetCVar("ffxglow", "0")
+assert(W.ns.db.original.ffxglow == "0", "e2: out of combat and loading it is still the player's")
+local writes = A.OutsideWrites()
+assert(writes and writes.count == 3 and writes.cvar == "ffxglow" and writes.at == time(), "e2: three writes 30 s apart count 3")
+C_CVar.SetCVar("SomeSoundVolume", "1")
+assert(A.OutsideWrites().count == 3, "e2: only managed cvars count")
+W.now = W.now + 598
+assert(A.OutsideWrites().count == 1 and A.OutsideWrites().cvar == "ffxglow", "e2: older bursts age out first")
+W.now = W.now + 3
+assert(A.OutsideWrites() == nil, "e2: nil after 600 s")
+-- A game-menu Apply: six cvars in one frame and a few more within 2 s of each other are one burst.
+for _, cvar in ipairs({ "graphicsShadowQuality", "graphicsSSAO", "sunShafts", "ffxglow", "weatherDensity", "shadowSoft" }) do C_CVar.SetCVar(cvar, "1") end
+W.run(1.5)
+C_CVar.SetCVar("graphicsSSAO", "2")
+writes = A.OutsideWrites()
+assert(writes and writes.count == 1 and writes.cvar == "graphicsSSAO", "e2: a menu burst counts 1")
+W.run(2.5)
+C_CVar.SetCVar("graphicsSSAO", "3")
+assert(A.OutsideWrites().count == 2, "e2: a write over 2 s later is a new burst")
+-- The game moving another managed cvar 0.5 s after the addon's own write is not outside.
+W = new()
+W.login()
+W.run(4)
+A = W.ns.Apply
+A.Write("graphicsShadowQuality", 1)
+W.run(0.5)
+C_CVar.SetCVar("shadowTextureSize", "1024")
+assert(A.OutsideWrites() == nil, "e2: a follow-on write 0.5 s after the addon's counts 0")
+W.run(3)
+C_CVar.SetCVar("shadowTextureSize", "2048")
+assert(A.OutsideWrites() and A.OutsideWrites().count == 1, "e2: one over 2 s later counts")
+
+-- E3: LOADING_SCREEN_ENABLED alone marks the screen as up; a place read behind it fires as loading.
+W = new()
+W.login()
+W.run(4)
+local loads = {}
+W.ns.On("FSG_LOCATION", function(_, _, loading) loads[#loads + 1] = loading end)
+assert(not W.ns.Location.ScreenUp(), "e3: no screen")
+W.fire("LOADING_SCREEN_ENABLED")
+assert(W.ns.Location.ScreenUp(), "e3: ENABLED is a screen")
+W.mapID, W.zone = 1413, "The Barrens"
+W.fire("ZONE_CHANGED_NEW_AREA")
+W.run(0.5)
+assert(#loads == 1 and loads[1] == true, "e3: the place behind it fires as loading")
+W.fire("LOADING_SCREEN_DISABLED")
+assert(not W.ns.Location.ScreenUp(), "e3: DISABLED ends it")
+
+-- E4: another unit's hearth is ignored (covered above by "someone else's hearth").
+
+-- E5: resting where the bind location is the subzone remembers that map; a hearth there from elsewhere guesses
+-- it with its own kind, before any place or remembered zone. Core keeps good entries and drops broken ones quietly.
+W = hearthWorld()
+W.bind = "Astranaar"
+W.resting, W.mapID, W.zone, W.subzone = true, 1440, "Ashenvale", "Astranaar"
+W.fire("PLAYER_UPDATE_RESTING")
+W.run(4)
+local bp = W.ns.db.bindPlaces.Astranaar
+assert(bp and bp.key == "map:1440" and bp.kind == "outdoor", "e5: the inn's map remembered")
+W.resting, W.mapID, W.zone, W.subzone = false, 1412, "The Barrens", ""
+W.fire("ZONE_CHANGED_NEW_AREA")
+W.run(4)
+W.fired = {}
+travel(W, 10)
+assert(#W.fired == 1 and W.fired[1].key == "map:1440" and W.fired[1].loading and W.ns.Location.Current().key == "outdoor", "e5: village inn guessed after a hearth")
+W.resting = false
+W.bind = "Thunder Bluff"
+W.subzone = "Somewhere"
+W.fire("PLAYER_UPDATE_RESTING")
+W.run(4)
+assert(W.ns.db.bindPlaces["Thunder Bluff"] == nil, "e5: nothing kept when not resting")
+W.fire("PLAYER_LOGOUT")
+saved = W.copy(ForeverSmartGraphicsDB)
+saved.bindPlaces.Bad, saved.bindPlaces.Worse = { key = "instance:3", kind = "city" }, "x"
+W = new({ db = saved })
+W.login()
+assert(W.ns.db.bindPlaces.Astranaar.key == "map:1440" and not W.ns.db.bindPlaces.Bad and not W.ns.db.bindPlaces.Worse and not W.said("repaired"), "e5: kept, broken dropped")
+saved.bindPlaces = "broken"
+W = new({ db = saved })
+W.login()
+assert(type(W.ns.db.bindPlaces) == "table" and next(W.ns.db.bindPlaces) == nil and not W.said("repaired"), "e5: a broken table is empty")
+
+-- E6: which city test the client allows.
+W = new()
+W.login()
+assert(W.ns.Location.CityTest() == "map", "e6: map")
+C_Map.IsCityMap = nil
+assert(W.ns.Location.CityTest() == "resting", "e6: resting")
+
+-- E7: the report's Health block: outside changes, Smart's error, the city test; every call guarded.
+W = new()
+W.login()
+W.run(4)
+local function health(R) return R:match("Health:\n(.-)\nSettings now:") end
+assert(health(W.ns.Report()) == "Outside changes: none\nSmart error: none\nCity test: map", "e7: healthy, no Smart")
+W.ns.Smart = { Enabled = function() return false end, LastError = function() return "Smart.lua:12: boom\nstack" end }
+for _, value in ipairs({ "0", "1", "0" }) do
+	C_CVar.SetCVar("sunShafts", value)
+	W.run(30)
+end
+W.now = W.now + 100
+C_Map.IsCityMap = nil
+local h = health(W.ns.Report())
+assert(h == "Outside changes: 3 in 10 min (last: sunShafts, 2 min ago)\nSmart error: Smart.lua:12: boom stack\nCity test: resting", "e7: " .. tostring(h))
+W.ns.Smart.LastError = function() error("broken") end
+assert(health(W.ns.Report()):find("Smart error: none", 1, true), "e7: a failing LastError")
+for _, who in pairs(W.player) do assert(not W.ns.Report():find(who, 1, true), "e7: no player names") end
 
 io.write("engine_spec: all passed\n")

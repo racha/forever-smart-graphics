@@ -81,6 +81,7 @@ local function travel(kind, name, map, id)
 	place.zone = name or place.zone
 	fire("PLAYER_LEAVING_WORLD")
 	fire("PLAYER_ENTERING_WORLD", false, false)
+	fire("LOADING_SCREEN_DISABLED")
 	W.advance(2)
 end
 
@@ -104,6 +105,7 @@ check(loaded >= 17, "TOC lists every file (" .. loaded .. ")")
 fire("ADDON_LOADED", "ForeverSmartGraphics")
 fire("PLAYER_LOGIN")
 fire("PLAYER_ENTERING_WORLD", true, false)
+fire("LOADING_SCREEN_DISABLED")
 W.advance(2)
 local db = ns.db
 check(db and db.version == 2 and db.profiles.default, "db ready with Default")

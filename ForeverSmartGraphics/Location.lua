@@ -119,12 +119,30 @@ function Location.ScreenUp() return not not screenUntil and GetTime() < screenUn
 
 local function same(a, b) return a:lower():match("^%s*(.-)%s*$") == b:lower():match("^%s*(.-)%s*$") end
 
--- The place the hearth leads to: the bind location's name matched to a place with its own profile or a zone Smart
--- mode remembers. A place's kind comes from the same city-map test as a read (city when the client has no such test).
+-- "map" when the client has C_Map.IsCityMap, else "resting" (IsResting() stands in).
+function Location.CityTest() return type(C_Map and C_Map.IsCityMap) == "function" and "map" or "resting" end
+
+-- Resting where the bind location's name is the zone or subzone: that map is where the hearth leads.
+local function noteBind()
+	if not (ns.db and ns.plain(call(IsResting))) then return end
+	local bind = text(GetBindLocation)
+	if not bind then return end
+	local sub, zone = text(GetSubZoneText), text(GetRealZoneText)
+	if not ((sub and same(sub, bind)) or (zone and same(zone, bind))) then return end
+	local here = Location.Read()
+	if not (here.isPlace and here.mapID and here.instanceType == "none") then return end
+	ns.db.bindPlaces[bind] = { key = "map:" .. here.mapID, kind = here.key }
+end
+
+-- The place the hearth leads to: the bind location's name matched to a map rested at there, a place with its own
+-- profile or a zone Smart mode remembers. A place's kind comes from the same city-map test as a read (city when the client has no such test).
 local function hearthGuess()
 	local bind = text(GetBindLocation)
 	if not bind then return nil end
 	local db = ns.db
+	for name, place in pairs(db.bindPlaces) do
+		if same(name, bind) then return { isPlace = true, guess = true, key = place.kind, overrideKey = place.key, name = name, instanceType = "none" } end
+	end
 	for key, entry in pairs(db.overrides) do
 		if key:find("^map:") and same(entry.name, bind) then
 			local mapID = tonumber(key:match("^map:(%d+)$"))
@@ -174,6 +192,7 @@ function flush()
 
 	dueAt = nil
 	check()
+	noteBind()
 end
 
 local function schedule()
@@ -190,9 +209,12 @@ end
 
 -- After POLL_LIMIT the read is taken as it is, so a place the game never reports at zone level still gets a profile.
 ns.On("PLAYER_LEAVING_WORLD", function() screenUntil = math.huge end)
+ns.On("LOADING_SCREEN_ENABLED", function() screenUntil = math.huge end)
 ns.On("LOADING_SCREEN_DISABLED", function() screenUntil = nil end)
+-- ns.On has no unit form: every unit's casts arrive, so anything but the player's returns at once.
 ns.On("UNIT_SPELLCAST_SUCCEEDED", function(unit, _, spellID)
-	if ns.plain(unit) == "player" and HEARTH[tonumber(ns.plain(spellID))] then hearthAt = GetTime() end
+	if ns.plain(unit) ~= "player" then return end
+	if HEARTH[tonumber(ns.plain(spellID))] then hearthAt = GetTime() end
 end)
 
 ns.On("PLAYER_ENTERING_WORLD", function()

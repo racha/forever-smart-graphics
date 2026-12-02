@@ -638,8 +638,9 @@ end
 do
 	local S = fresh()
 	seeCeiling(74.5)
-	ns.db.smart.areas["map:1"] = { locKey = "city", combatFps = 40 }
-	start(S, 70)
+	S.SetTarget(70)
+	ns.db.smart.areas["map:1"] = { locKey = "city", combatFps = 40, combatAt = time() }
+	start(S)
 	run(600, 74.5)
 	check("fights: no raises where fights are slow", #decisions() == 0, #decisions())
 	S = fresh()
@@ -785,11 +786,11 @@ do
 	a = ns.db.smart.areas["instance:10"]
 	check("fight check: a GPU-bound instance deepens 2 rungs and keeps them", steps[1] == 2 and steps[3] == 2 and a.fightCpu == nil and store.RenderScale < 1, table.concat(steps, ","))
 	-- Cheap rungs (render scale at its floor, soft shadows off) that each truly gain 2%: two of them help by 4%, over
-	-- half their estimated gain, so the fight position stays.
+	-- half their estimated gain, so the fight position stays. The calm seconds have no headroom for raises above it.
 	local cheap = copy(MAX)
 	cheap.RenderScale, cheap.shadowSoft = 0.75, 0
 	S = fresh(cheap)
-	start(S, 60)
+	start(S, 70)
 	enterThroughLoading("instance:12", "party", "Low Hold")
 	local all = S.Ladder()
 	local function down(st)
@@ -1020,7 +1021,7 @@ do
 	local entry = #ns.writes
 	run(120, uncapped(95))
 	local ups = {}
-	for _, w in ipairs(decisions(entry)) do if w[2] > w[5] then ups[#ups + 1] = w end end
+	for _, w in ipairs(decisions(entry)) do if w[2] > w[5] and w[2] <= PROFILE[w[1]] + 1e-6 then ups[#ups + 1] = w end end
 	check("headroom: 8 cuts back in at most 3 probes", S.State().pos <= 0 and uniqueTimes(ups) <= 3, uniqueTimes(ups))
 end
 
@@ -2265,6 +2266,217 @@ end
 
 -- KB allocated by seconds at 2000 fps with the GC stopped. The difference of two runs cancels one-off growth (Lua
 -- regrows its stack after a collect); LuaJIT counts compiled traces as GC memory, so the interpreter is measured.
+local b4seed = 5
+local function b4rand() b4seed = b4seed * 16807 % 2147483647 return b4seed / 2147483647 end
+local function capture()
+	local lines = {}
+	ns.debug = function(fmt, ...) lines[#lines + 1] = fmt:format(...) end
+	return lines
+end
+local function linesWith(lines, text)
+	local n = 0
+	for _, l in ipairs(lines) do if l:find(text, 1, true) then n = n + 1 end end
+	return n
+end
+
+-- S1: a zone's fight fps holds for a day; a target or goal change and ResetLearning clear it.
+do
+	local S = fresh()
+	seeCeiling(74.5)
+	S.SetTarget(70)
+	start(S)
+	local a = ns.db.smart.areas["map:1"]
+	a.combatFps, a.combatAt = 40, time()
+	run(600, 74.5)
+	local blocked = #decisions()
+	a.combatAt = time() - 86401
+	run(600, 74.5)
+	check("S1 fight fps: a slow fight blocks raises, after the forget time it no longer does", blocked == 0 and #decisions() > 0, blocked .. "/" .. #decisions())
+	S = fresh()
+	seeCeiling(74.5)
+	S.SetTarget(70)
+	start(S)
+	ns.db.smart.areas["map:1"].combatFps = 40
+	run(600, 74.5)
+	check("S1 fight fps: a saved one with no time stamp blocks nothing", #decisions() > 0, #decisions())
+	a = ns.db.smart.areas["map:1"]
+	a.combatFps, a.combatAt = 40, time()
+	S.SetTarget(65)
+	local target = a.combatFps == nil and a.combatAt == nil
+	a.combatFps, a.combatAt = 40, time()
+	S.SetGoal("fidelity")
+	local goal = a.combatFps == nil
+	a.combatFps, a.combatAt = 40, time()
+	S.ResetLearning("city")
+	check("S1 fight fps: a target or goal change and ResetLearning clear it", target and goal and a.combatFps == nil and a.combatAt == nil)
+end
+
+-- S2: a zone's no-gain limit at the machine's candidate is the display's: the next zone takes no cut and undo.
+do
+	local S = fresh(MAX)
+	start(S, 120)
+	run(1800, 60)
+	local first = #decisions()
+	local c = ns.db.smart.ceiling
+	go("map:2", "city", "Old Town")
+	run(5, 60)
+	local n = #ns.writes
+	run(600, 60)
+	check("S2 display limit: confirmed machine-wide from a zone's limit at the candidate", c and c.confirmed and first > 0, first)
+	check("S2 display limit: the second zone takes no cut or undo batch", #decisions(n) == 0, #decisions(n))
+end
+
+-- S3: an uncapped strong machine (noisy 150 to 200 fps, target 60) raises above the profile on headroom.
+do
+	-- The level moves each second (one frame's noise averages out within a second).
+	local sec, level
+	local function noisy()
+		local now = math.floor(T)
+		if now ~= sec then sec, level = now, 150 + b4rand() * 50 end
+		return level
+	end
+	local function strong(goal, seconds)
+		local S = fresh()
+		S.SetScaleMax(1.5)
+		S.SetGoal(goal)
+		start(S, 60)
+		run(seconds or 900, noisy)
+		return S
+	end
+	local S = strong("fidelity")
+	local up, settled = aboveProfile(), true
+	for _, w in ipairs(decisions()) do if w[4] > T - 120 then settled = false end end
+	check("S3 headroom: Fidelity uncapped at 150-200 fps raises above the profile", up > 0 and S.State().ceiling == nil, up)
+	check("S3 headroom: and settles with the median above the goal", settled and S.State().fps >= S.State().goal, S.State().fps)
+	strong("battery")
+	check("S3 headroom: Battery Saver never goes above the profile", aboveProfile() == 0, aboveProfile())
+	-- A change of scene mixes two flat tops for a while: 5 minutes of reads with no flat top come first.
+	strong("fidelity", 240)
+	check("S3 headroom: nothing above the profile before 5 minutes of reads", aboveProfile() == 0, aboveProfile())
+end
+
+-- S4: a batch with a graphics* write reads every ladder knob back; one a preset moved is logged (rewritten with the fix).
+do
+	local function cascade(fix)
+		local S = fresh()
+		local lines = capture()
+		S._SetCascadeFix(fix)
+		local write = ns.Apply.Write
+		ns.Apply.Write = function(cvar, value, reason, o)
+			local ok, v = write(cvar, value, reason, o)
+			if ok and cvar ~= "groundEffectDensity" and cvar:find("^graphics") then store.groundEffectDensity = 8 end
+			return ok, v
+		end
+		start(S, 60)
+		local all = S.Ladder()
+		run(120, function(st)
+			local k = 0
+			for _, r in ipairs(all) do if st[r.cvar] <= r.to + 1e-6 then k = k + 1 end end
+			return 40 * 1.04 ^ k
+		end)
+		return lines
+	end
+	local lines = cascade(false)
+	check("S4 cascade: the moved rung is logged, not rewritten", linesWith(lines, "cascade moved groundEffectDensity") > 0 and store.groundEffectDensity == 8, store.groundEffectDensity)
+	cascade(true)
+	check("S4 cascade: with the fix on it is rewritten", store.groundEffectDensity ~= 8 and #writesOf("groundEffectDensity") > 0, store.groundEffectDensity)
+end
+
+-- S5: the once-a-second loop's first error is kept and stops Smart, with one log line; off and on clears it.
+do
+	local S = fresh()
+	start(S, 60)
+	run(30, 60)
+	local lines = capture()
+	ns.db.smart.areas["map:1"].subs = { [""] = { n = "x", fps = 60 } }
+	local ok = pcall(run, 20, 60)
+	check("S5 loop error: a status and one log line, not an error every second", ok and S.StatusText() == "Paused after an error" and S.LastError() ~= nil and linesWith(lines, "stopped after an error") == 1, S.LastError())
+	ns.db.smart.areas["map:1"].subs = nil
+	S.SetEnabled(false)
+	S.SetEnabled(true)
+	run(20, 60)
+	check("S5 loop error: off and on clears it", S.LastError() == nil and S.StatusText() ~= "Paused after an error")
+end
+
+-- S6: /fsg smart names a frame cap as a cap; a real display limit stays "display tops out".
+do
+	local S = fresh()
+	store.useMaxFPS, store.maxFPS = "1", 144
+	start(S, 60)
+	ns.commands.smart({})
+	local line = ns.logs[#ns.logs]
+	check("S6 cap words: frame cap 144", line:find("(frame cap 144)", 1, true) ~= nil and not line:find("display", 1, true), line)
+	store.useMaxFPS = "0"
+	seeCeiling(100)
+	ns.commands.smart({})
+	line = ns.logs[#ns.logs]
+	check("S6 cap words: a display limit is still the display's", line:find("(display tops out at 100)", 1, true) ~= nil, line)
+end
+
+-- S7: a ready check or a pull countdown puts the fight position on before the pull.
+do
+	local function dungeon(fightPos, bossPos)
+		local S = fresh()
+		start(S, 60)
+		enterThroughLoading("instance:5", "party", "Deep Hold")
+		run(30, 60)
+		local a = ns.db.smart.areas["instance:5"]
+		a.order = nil
+		if fightPos then a.fightPos, a.fightAt = fightPos, time() end
+		if bossPos then a.bossPos, a.bossAt = bossPos, time() end
+		return S, a
+	end
+	local S = dungeon(nil, 3)
+	local n = #ns.writes
+	ns.Fire("READY_CHECK")
+	local readied = #decisions(n)
+	check("S7 pre-pull: a ready check with a boss position cuts before the pull", readied > 0 and S.State().pos >= 1 and S.StatusText() == "Getting ready for the pull", readied)
+	run(20, 60)
+	check("S7 pre-pull: raises wait after it", #decisions(n) == readied and S.StatusText() == "Getting ready for the pull")
+	S = dungeon(2)
+	n = #ns.writes
+	ns.Fire("START_PLAYER_COUNTDOWN", 10)
+	check("S7 pre-pull: a countdown does the same", #decisions(n) > 0 and S.State().pos >= 1, #decisions(n))
+	S = dungeon(2)
+	n = #ns.writes
+	ns.InCombat = function() return true end
+	ns.Fire("START_TIMER")
+	ns.InCombat = function() return false end
+	check("S7 pre-pull: nothing in combat", #ns.writes == n and #ns.held == 0, #ns.writes - n)
+	S = dungeon()
+	n = #ns.writes
+	ns.Fire("READY_CHECK")
+	check("S7 pre-pull: no fight memory, no writes", #ns.writes == n, #ns.writes - n)
+	-- Render scale (a stutter) is never written before a pull.
+	S = dungeon()
+	local all, k = S.Ladder(), nil
+	for i, r in ipairs(all) do if r.cvar == "RenderScale" then k = i; break end end
+	ns.db.smart.areas["instance:5"].fightPos, ns.db.smart.areas["instance:5"].fightAt = k, time()
+	n = #ns.writes
+	ns.Fire("READY_CHECK")
+	run(20, 60)
+	local scale = false
+	for _, w in ipairs(decisions(n)) do if w[1] == "RenderScale" then scale = true end end
+	check("S7 pre-pull: stutter rungs are skipped", k and not scale and #decisions(n) > 0, k)
+end
+
+-- S8: another addon writing graphics settings pauses cuts and raises, with one chat line a session.
+do
+	local S = fresh()
+	local outside = { count = 3, cvar = "graphicsSSAO", at = time() }
+	ns.Apply.OutsideWrites = function() return outside end
+	start(S, 60)
+	run(120, 40)
+	local said = 0
+	for _, l in ipairs(ns.logs) do if l == "Forever Smart Graphics: another addon keeps changing graphics settings, so Smart mode is paused. It goes on 10 minutes after the changes stop." then said = said + 1 end end
+	check("S8 rival: paused with one chat line", #decisions() == 0 and said == 1 and S.StatusText() == "Another addon is changing graphics", #decisions() .. "/" .. said)
+	outside = nil
+	run(60, 40)
+	check("S8 rival: it goes on once the writes age out", #decisions() > 0)
+	ns.Apply.OutsideWrites = function() error("broken") end
+	check("S8 rival: a broken OutsideWrites does not stop Smart", pcall(run, 30, 40) and S.LastError() == nil, S.LastError())
+end
+
 local function growth(seconds)
 	if jit then jit.off(); jit.flush() end
 	collectgarbage("collect")

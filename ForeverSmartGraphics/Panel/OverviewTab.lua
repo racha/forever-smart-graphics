@@ -228,6 +228,9 @@ local function build(content, win)
 		UI.RowCheckbox(page.smart, toggleSmart)
 		page.smart.onClick = toggleSmart
 		UI.RowHint(page.smart, L.SMART_HINT, page.smart.control)
+		page.health = UI.Description(content, "GameFontHighlight")
+		page.health:SetTextColor(YELLOW_FONT_COLOR:GetRGB())
+		page.health:Hide()
 		page.target = UI.SettingRow(content, L.TARGET)
 		UI.RowSlider(page.target, TARGET_MIN, TARGET_MAX, TARGET_STEP, nudgeTarget, setTarget)
 		page.cap = UI.CapRow(window, content, refresh)
@@ -283,6 +286,19 @@ local function wrapParts(fs, parts)
 	end
 	lines[#lines + 1] = line
 	return table.concat(lines, "\n")
+end
+
+-- Shown only when something is wrong: another addon keeps writing graphics settings (3 or more in 10 minutes), or
+-- Smart mode's loop stopped on an error. Text only, never focused.
+local function healthText()
+	local lines = {}
+	local writes = ns.Apply.OutsideWrites and ns.Apply.OutsideWrites()
+	if writes and (tonumber(writes.count) or 0) >= 3 then
+		local entry = writes.cvar and ns.Catalog.Get(writes.cvar)
+		lines[#lines + 1] = string.format(L.HEALTH_OUTSIDE, entry and entry.label or tostring(writes.cvar or "?"), writes.count)
+	end
+	if ns.Smart.LastError and ns.Smart.LastError() then lines[#lines + 1] = L.HEALTH_ERROR end
+	if #lines > 0 then return table.concat(lines, "\n") end
 end
 
 local function rowNode(row, select, tip, extra)
@@ -349,6 +365,11 @@ local function refreshPage(content)
 		UI.SetRowEnabled(content.smart, not (busy or off))
 		flow:Add(content.smart, N.ROW_H)
 		if not (busy or off) then nodes[#nodes + 1] = rowNode(content.smart, toggleSmart, { title = L.SMART, lines = { L.SMART_TIP_FULL }, side = "above" }) end
+		local health = healthText()
+		if health then
+			content.health:SetText(health)
+			flow:Add(content.health, content.health:GetStringHeight(), N.ROW_GAP, N.LABEL_X)
+		end
 
 		local target = ns.db.smart.target
 		content.target.slider:Set(target, tostring(target))

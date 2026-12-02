@@ -198,6 +198,7 @@ local function stubNS(withSmart)
 		Refresh = function(...) call("Refresh", ...) end,
 		Target = function() return ns.target or {} end,
 		Pending = function() return ns.pending end,
+		OutsideWrites = function() return ns.outsideWrites end,
 	}
 	if withSmart then
 		ns.Smart = {
@@ -222,6 +223,7 @@ local function stubNS(withSmart)
 			end,
 			SetSuggest = function(on) call("SetSuggest", on) db.options.suggest = on end,
 			Cap = function() return not not db.smart.capAtTarget end,
+			LastError = function() return ns.smartError end,
 			SetCap = function(on) call("SetCap", on) db.smart.capAtTarget = on or nil end,
 			GOALS = {
 				{ key = "fps", name = "Performance", desc = "Holds your target first; trims effects early." },
@@ -1254,17 +1256,23 @@ function note.GetLeft() return 700 end
 function note.GetTop() return 1000 end
 pend:Fire("OnDragStart")
 pend:Fire("OnDragStop")
-local saved = ns.db.options.notifyPos
-check(math.abs(saved.fx - 700 / 1920) < 1e-9 and math.abs(saved.fy - 1000 / 1080) < 1e-9 and note.point == "TOPLEFT", "a drag saves the position as screen fractions")
+local saved, centre = ns.db.options.notifyPos, (700 + note.w / 2) / 1920
+check(math.abs(saved.cx - centre) < 1e-9 and math.abs(saved.fy - 1000 / 1080) < 1e-9, "a drag saves the top centre as screen fractions")
+check(note.point == "TOP" and note.relPoint == "BOTTOMLEFT", "and anchors the notice by its top centre, so a wider one stays centred")
 UIParent:SetSize(1280, 720)
 note:Hide()
 ns.Fire("FSG_PENDING", { values = { graphicsTextureResolution = 2 }, seconds = 5 })
-check(math.abs(note.x - 700 / 1920 * 1280) < 1e-6 and math.abs(note.y - 1000 / 1080 * 720) < 1e-6, "a smaller screen keeps the same place")
+check(math.abs(note.x - centre * 1280) < 1e-6 and math.abs(note.y - 1000 / 1080 * 720) < 1e-6, "a smaller screen keeps the same place")
 UIParent:SetSize(1920, 1080)
+ns.db.options.notifyPos = { fx = 0.25, fy = 0.5 }
+note:Hide()
+ns.Fire("FSG_PENDING", { values = { graphicsTextureResolution = 2 }, seconds = 5 })
+saved = ns.db.options.notifyPos
+check(saved.fx == nil and math.abs(saved.cx - (0.25 + note.w / 2 / 1920)) < 1e-9 and math.abs(note.x - saved.cx * 1920) < 1e-6, "an older top-left save moves to the centre once")
 ns.db.options.notifyPos = { x = 700, y = 1000 }
 note:Hide()
 ns.Fire("FSG_PENDING", { values = { graphicsTextureResolution = 2 }, seconds = 5 })
-check(ns.db.options.notifyPos == nil and note.point == "TOP", "an old absolute position repairs to the default")
+check(ns.db.options.notifyPos == nil and note.relPoint == "TOP", "an old absolute position repairs to the default")
 pend = slotOf("pending")
 pend.close:Click()
 check(not note:IsShown(), "x closes it")
@@ -1272,7 +1280,7 @@ ns.Fire("FSG_PENDING", { values = { graphicsTextureResolution = 2 }, seconds = 6
 check(not note:IsShown(), "the same change stays closed")
 ns.db.options.notifyPos = "bad"
 ns.Fire("FSG_PENDING", { values = { graphicsTextureResolution = 1 }, seconds = 10 })
-check(note:IsShown() and ns.db.options.notifyPos == nil and note.point == "TOP", "a newer change shows again; a bad position repairs to the default")
+check(note:IsShown() and ns.db.options.notifyPos == nil and note.relPoint == "TOP", "a newer change shows again; a bad position repairs to the default")
 slotOf("pending").buttons[1]:Click()
 check(last(ns, "ApplyPending") and not note:IsShown(), "Apply now applies")
 ns.Fire("FSG_PENDING", nil)
@@ -2290,6 +2298,57 @@ do
 	db.smart.enabled, db.smart.raidSetWas = true, nil
 	Apply.RaidSetHandedOver, Apply.HandOverRaidSet, Apply.GiveBackRaidSet, ns.smartState = nil, nil, nil, nil
 	UI.CloseAll()
+end
+
+-- 1.1.0-beta.4 P1: the health line on Overview, under the Smart mode row, only when something is wrong.
+do
+	local db = ns.db
+	db.options.switching, db.smart.enabled = true, true
+	local healthOf = function() for _, c in ipairs(main.scroll.children) do if c.health then return c end end end
+	for _, input in ipairs({ "mouse", "pad" }) do
+		db.options.input = input
+		ns.outsideWrites, ns.smartError = nil, nil
+		UI.OpenPanel("overview")
+		local ov = healthOf()
+		check(ov and not ov.health:IsShown(), input .. ": healthy, no health line")
+		ns.outsideWrites = { count = 2, cvar = "RenderScale", at = 1 }
+		main:Refresh()
+		check(not ov.health:IsShown(), input .. ": two outside writes are not yet a problem")
+		ns.outsideWrites = { count = 4, cvar = "RenderScale", at = 1 }
+		main:Refresh()
+		local want = string.format(L.HEALTH_OUTSIDE, ns.Catalog.Get("RenderScale").label, 4)
+		check(ov.health:IsShown() and ov.health:GetText() == want, input .. ": another addon's writes: " .. tostring(ov.health:GetText()))
+		check(ov.health.flowY > ov.smart.flowY and ov.target.flowY > ov.health.flowY, input .. ": right under the Smart mode row")
+		ns.smartError = "Smart.lua:1: boom"
+		main:Refresh()
+		check(ov.health:GetText() == want .. "\n" .. L.HEALTH_ERROR, input .. ": both lines, the error second")
+		ns.outsideWrites = nil
+		main:Refresh()
+		check(ov.health:IsShown() and ov.health:GetText() == L.HEALTH_ERROR, input .. ": the error line alone")
+		local focusable = false
+		for _, node in ipairs(main.nodes) do if node.region == ov.health then focusable = true end end
+		check(not focusable, input .. ": the line never takes focus")
+		check(ov.target.flowY >= ov.health.flowY + ov.health:GetStringHeight(), input .. ": the rows below make room for it")
+		check(#W.truncated() == 0, input .. ": nothing cut: " .. table.concat(W.truncated(), "; "))
+		if input == "pad" then
+			main:Focus(labelled(L.SMART))
+			W.press(main, "PADDDOWN")
+			check(main.focus and main.focus.region == ov.target, "pad: down from Smart mode skips the line to Target FPS")
+		end
+		ns.smartError = nil
+		main:Refresh()
+		check(not ov.health:IsShown(), input .. ": healthy again, the line goes")
+		UI.CloseAll()
+	end
+	db.options.input = "auto"
+	local outside, lastError = ns.Apply.OutsideWrites, ns.Smart.LastError
+	ns.Apply.OutsideWrites, ns.Smart.LastError = nil, nil
+	ns.outsideWrites, ns.smartError = { count = 9, cvar = "RenderScale", at = 1 }, "boom"
+	UI.OpenPanel("overview")
+	check(not healthOf().health:IsShown(), "without Engine's and Smart's new functions: no line, no error")
+	UI.CloseAll()
+	ns.Apply.OutsideWrites, ns.Smart.LastError = outside, lastError
+	ns.outsideWrites, ns.smartError = nil, nil
 end
 
 -- No Smart.lua: the Smart tab says so.

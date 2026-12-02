@@ -26,6 +26,8 @@ local heldByRefresh, refreshing = {}, false
 local USER = { user = true }
 local AFTER_COMBAT = "after combat"
 local writing = false
+-- GetTime() of the addon's last own write: the game's follow-on CVAR_UPDATEs may come after writing is reset.
+local ownWriteAt
 local pending, ticker
 local smartWasOn
 
@@ -165,6 +167,7 @@ function Apply.Write(cvar, value, reason, opts)
 	writing = true
 	local ok, result = pcall(C_CVar.SetCVar, cvar, format(value))
 	writing = false
+	ownWriteAt = GetTime()
 	local readback = tonumber(ns.Get(cvar))
 	noteChange(cvar, before, readback, reason or DEFAULT_REASON)
 	ok = ok and ns.plain(result) ~= false and ns.Catalog.Same(cvar, readback, value)
@@ -319,9 +322,12 @@ local function wanted(entry, target, effective, profileId)
 		overridden[cvar] = true
 		return ns.Catalog.Clamp(cvar, target[cvar])
 	end
+	-- The flag stays until the cvar is back: a restore held for combat or a heavy one replaced before it landed
+	-- would otherwise leave the profile's value for good.
 	if overridden[cvar] then
-		overridden[cvar] = nil
-		return ns.Catalog.Clamp(cvar, ns.db.original[cvar])
+		local original = ns.db.original[cvar]
+		if original == nil or ns.Catalog.Same(cvar, ns.Get(cvar), original) then overridden[cvar] = nil return end
+		return ns.Catalog.Clamp(cvar, original)
 	end
 end
 
@@ -514,13 +520,48 @@ end
 ns.On("FSG_SMART", function() if not smartOn() then Apply.GiveBackRaidSet() end end)
 ns.On("PLAYER_LOGIN", function() if ns.db and not ns.db.smart.enabled then Apply.GiveBackRaidSet() end end)
 
+-- Outside writes to the cvars the addon manages, as bursts { cvar, at = time(), last = GetTime() } of the latest write,
+-- oldest first, kept OUTSIDE_WINDOW s. One Apply in the game's menu writes many cvars at once: one burst.
+-- Within OUTSIDE_GAP of the addon's own write it is the game following that write, not counted.
+local OUTSIDE_WINDOW, OUTSIDE_GAP = 600, 2
+local outside = {}
+
+local function dropOldOutside()
+	local now = time()
+	while outside[1] and now - outside[1].at >= OUTSIDE_WINDOW do table.remove(outside, 1) end
+end
+
+local function noteOutside(cvar)
+	local now = GetTime()
+	if ownWriteAt and now - ownWriteAt <= OUTSIDE_GAP then return end
+	dropOldOutside()
+	local burst = outside[#outside]
+	if not (burst and now - burst.last <= OUTSIDE_GAP) then
+		burst = {}
+		outside[#outside + 1] = burst
+	end
+	burst.cvar, burst.at, burst.last = cvar, time(), now
+end
+
+-- nil, or { count (bursts), cvar and at (the last write) } over the last OUTSIDE_WINDOW seconds.
+function Apply.OutsideWrites()
+	dropOldOutside()
+	local last = outside[#outside]
+	if not last then return nil end
+	return { count = #outside, cvar = last.cvar, at = last.at }
+end
+
 ns.On("CVAR_UPDATE", function(name)
 	if writing or not ns.db or type(name) ~= "string" then return end
 	if name:lower() == RAID_CVAR:lower() then return checkRaidSet() end
 	local cvar = outsideCvar(name)
 	-- Only the cvars the addon manages: sound, map and addon cvars change all the time and would fill the log.
-	if cvar then ns.debug("cvar %s changed outside the addon", name) end
-	local value = cvar and not smartOn() and not ns.Profiles.Sets(ns.Location.ProfileFor(), cvar) and ns.Get(cvar)
+	if not cvar then return end
+	ns.debug("cvar %s changed outside the addon", name)
+	noteOutside(cvar)
+	-- In combat or behind a loading screen it is another addon's or the game's own change, not the player's choice.
+	if ns.InCombat() or ns.Location.ScreenUp() then return end
+	local value = not smartOn() and not ns.Profiles.Sets(ns.Location.ProfileFor(), cvar) and ns.Get(cvar)
 	if value then ns.db.original[cvar] = value end
 end)
 
@@ -653,6 +694,22 @@ local function smartLines(add)
 	if busy[1] then add("Busiest addons", table.concat(busy, ", ")) end
 end
 
+-- Signs that something is wrong: other writers, a stopped Smart loop, which city test the client allows.
+local function healthLines(add)
+	local writes = Apply.OutsideWrites()
+	if writes then
+		local ago = math.floor(math.max(0, time() - writes.at) / 60)
+		add("Outside changes", string.format("%d in 10 min (last: %s, %d min ago)", writes.count, writes.cvar, ago))
+	else
+		add("Outside changes", "none")
+	end
+	local Smart = ns.Smart
+	local ok, err = pcall(function() return Smart and Smart.LastError and Smart.LastError() end)
+	err = ok and type(err) == "string" and err ~= "" and err:gsub("%s+", " "):sub(1, LINE_MAX) or nil
+	add("Smart error", err or "none")
+	add("City test", ns.Location.CityTest())
+end
+
 function ns.Report()
 	local lines = {}
 	local function add(label, value) lines[#lines + 1] = label .. ": " .. tostring(value) end
@@ -690,6 +747,8 @@ function ns.Report()
 	add("Values the game does not offer here", notOffered())
 	add("Raid and Battleground graphics set", (Apply.RaidSet() and "in use" or "not in use") .. " (option " .. onOff("RAIDsettingsEnabled") .. ")")
 	add("Other graphics addons", otherAddons())
+	lines[#lines + 1] = "Health:"
+	healthLines(add)
 	lines[#lines + 1] = "Settings now:"
 	for _, entry in ipairs(Catalog.LIST) do add(entry.label .. " (" .. entry.cvar .. ")", Catalog.Format(entry.cvar, ns.Get(entry.cvar) or "n/a")) end
 	return table.concat(lines, "\n")

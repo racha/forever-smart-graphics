@@ -361,6 +361,14 @@ local function loadDB()
 	end
 	db.overridden = overridden
 
+	-- Bind places (where the hearth leads): noted again when the player rests there, so a bad entry is dropped without a word.
+	local bindPlaces = {}
+	for name, place in pairs(asTable(db.bindPlaces)) do
+		local valid = type(name) == "string" and type(place) == "table" and type(place.key) == "string" and place.key:find("^map:%d+$")
+		if valid and (place.kind == "city" or place.kind == "outdoor") then bindPlaces[name] = { key = place.key, kind = place.kind } end
+	end
+	db.bindPlaces = bindPlaces
+
 	captureOriginal(db)
 	repairProfiles(db, fix, newer)
 	repairMappings(db, fix)

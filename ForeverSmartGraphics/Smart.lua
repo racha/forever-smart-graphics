@@ -11,7 +11,9 @@
 --                           raidSet = the game's raid set limits Smart to render scale; calm = a raise waits for the
 --                           player to stand still; capped = our frame cap at the target is applied
 --                           status "off"|"warming"|"holding"|"holding (settling)"|"lowering"|"raising (testing)"|
---                           "at floor"|"best look at target"|"pre-adjusted"|"in combat"; StatusText() the player's words
+--                           "at floor"|"best look at target"|"pre-adjusted"|"in combat"|"pre-pull"|"rival"|"paused (error)";
+--                           StatusText() the player's words
+--   LastError()             nil | the first error of the once-a-second loop this session (Smart stops deciding)
 --   Bottleneck()            nil | { cpu = true | nil, ceiling = fps | nil } the current zone's own limit (smart mode on or off)
 --   Goal(locKey), SetGoal(name), SetLocationGoal(locKey, name | nil), GOALS { { key, name, desc }, ... } (fps = Performance)
 --                           battery = Battery Saver: the cap always, nothing above the profile
@@ -30,7 +32,7 @@
 --   Suggestion(), DismissSuggestion(key), SetSuggest(on)   the lag notice while smart mode is off
 --   AdjustPlace(key), AdjustState(), CancelAdjust()         one-place search down the ladder, saved as an override
 -- Shared with Calibrate.lua: _Listen(fn(fps)), _PickLower(), _PickRaise(), _IsKnob(entry),
--- _Current(cvar), _Fail(cvar).
+-- _Current(cvar), _Fail(cvar). _SetCascadeFix(on): rewrite ladder knobs a preset cascade moved.
 -- A zone is Location.Current().overrideKey (map:<id> / instance:<id>); a subzone becomes its own zone only when its
 -- fps differs more than 15% from the zone's.
 -- Messages: FSG_SMART(state), FSG_SUGGEST(suggestion), FSG_ADJUST(state). Hears FSG_RAIDSET.
@@ -135,6 +137,8 @@ MEASURE.nearTarget, MEASURE.noGain, MEASURE.noLoss, MEASURE.judge, MEASURE.noGai
 -- This machine measured (Smart.Measure): gains only order the cost rungs (a reading of about 1% is noise in game, so
 -- even 0% stays on the ladder, last); a free-track knob at 3% or more per step is a cost knob here, two steps down.
 MEASURE.notFree, MEASURE.notFreeSteps = 3, 2
+-- A zone's limit within 3% of the machine-wide candidate is the display's: confirmed machine-wide.
+MEASURE.limitNear = 0.03
 -- Frame times: every frame into a fixed histogram of whole fps (0 to 240; under 20 = a frame over 50 ms); a valid second
 -- rolls into halves of 150 valid seconds (the 1% low reads the last 150 to 300) and its slow frames into the 5-minute
 -- ring. Both need 60 valid seconds. A kept free batch is taken back when slow frames per minute double over the minute
@@ -157,6 +161,9 @@ CALM.still, CALM.waitMax, CALM.askGap = 2, 180, 2
 -- A zone left within the last 10 minutes is entered with its cuts only: detail comes back through the normal raises, if
 -- the zone has room, after 2 minutes there.
 CALM.revisit, CALM.revisitHold = 600, 120
+-- A ready check or a pull countdown takes the fight position now and holds raises for a minute. Another addon writing
+-- 3 settings or more in 10 minutes pauses cuts and raises until its writes age out.
+CALM.prePull, CALM.rivalAt = 60, 3
 -- Learn: only probes and A/B/A tests feed gains. A sample is clamped to 0..2.5x the prior; the estimate shrinks to the
 -- prior (5 virtual samples); learned gains reorder adjacent rungs only with 8 samples and a 50% difference.
 local LEARN = { capTimes = 2.5, shrink = 5, reorderN = 8, reorderBy = 1.5, alpha = 0.3, cpuLow = 2, cpuHigh = 4, cpuTests = 2 }
@@ -411,12 +418,21 @@ local function confirmCeiling()
 	if ns.debug then ns.debug("smart ceiling %.1f confirmed", c.fps) end
 end
 
+-- unflatAt: since when every read of the last 5 minutes showed no flat top (no display, vsync or cap limit in them).
 local function updateCeiling()
-	if longN < MEASURE.ceilMin or capHolds() then return end
+	if longN < MEASURE.ceilMin or capHolds() then
+		calm.unflatAt = nil
+		return
+	end
 	local smart = cfg()
 	if not smart then return end
 	local top, mid = longPercentile(MEASURE.ceilShare), longPercentile(0.5)
-	if not (top and mid and mid >= top * MEASURE.flat) then return end
+	if top and mid and mid >= top * MEASURE.flat then
+		calm.unflatAt = nil
+	else
+		calm.unflatAt = calm.unflatAt or now()
+		return
+	end
 	local c = type(smart.ceiling) == "table" and smart.ceiling
 	local t = time()
 	if not c or not tonumber(c.fps) or top > c.fps / MEASURE.flat or t - (tonumber(c.t) or 0) >= MEASURE.forget then
@@ -427,6 +443,8 @@ local function updateCeiling()
 	-- A zone's own ceiling goes when something clearly higher shows up there.
 	local a = area
 	if type(a) == "table" and alive(a.ceiling) and top > a.ceiling.fps / MEASURE.flat then a.ceiling = nil end
+	-- A zone's limit learned before the candidate showed up: the same test once it does.
+	if type(a) == "table" and alive(a.ceiling) and math.abs(a.ceiling.fps - top) <= top * MEASURE.limitNear then confirmCeiling() end
 end
 
 -- goal, ceiling, cap
@@ -972,7 +990,7 @@ local function updateArea(fps, goal)
 	a.seconds = (a.seconds or 0) + 1
 	if ringValid[slot(bucketNo)] == 1 then a.slowN, a.slowS = (a.slowN or 0) + sampler.slowLast, (a.slowS or 0) + 1 end
 	if fps < goal * LOWER_AT then a.below = (a.below or 0) + 1 end
-	if inCombat() then a.combatFps = ema(a.combatFps, fps, AREA.alpha) else a.calmFps = ema(a.calmFps, fps, AREA.alpha) end
+	if inCombat() then a.combatFps, a.combatAt = ema(a.combatFps, fps, AREA.alpha), time() else a.calmFps = ema(a.calmFps, fps, AREA.alpha) end
 	a.t = time()
 	if areaKey ~= (locOverride or locKey) or inCombat() then return end
 	-- Each part of the zone ("" = no subzone) keeps its own fps; one 15% off the rest of the zone becomes a zone.
@@ -1069,22 +1087,49 @@ end
 
 -- One batch as a decision: every knob written once (its last value in the list), then remembered as the position.
 local function writeBatch(list, t)
-	local final, n = {}, 0
+	local final, n, want = {}, 0, ladder.snap()
 	for _, c in ipairs(list) do final[c.cvar] = c.to end
 	for _, c in ipairs(list) do
 		local to = final[c.cvar]
 		if to ~= nil then
 			final[c.cvar] = nil
 			local from = current(c.cvar)
-			if not same(c.cvar, from, to) and write(c.cvar, from, to) then n = n + 1 end
+			if not same(c.cvar, from, to) then
+				if write(c.cvar, from, to) then n, want[c.cvar] = n + 1, to else want[c.cvar] = nil end
+			end
 		end
 	end
 	if n == 0 then return 0 end
+	ladder.cascade(want, list)
 	spend(list, t)
 	validFrom = bucketNo
 	rememberPos()
 	notify()
 	return n
+end
+
+-- The game's graphics presets may move other settings when one is written (a cascade). Every ladder knob is read
+-- back after a batch with a graphics* write; one off Smart's value is logged, and rewritten once the cascade is
+-- confirmed in game (cascadeFix). Ladder knobs are never heavy.
+function ladder.snap()
+	local out = {}
+	for _, list in ipairs({ theLadder() }) do
+		for _, r in ipairs(list) do out[r.cvar] = current(r.cvar) end
+	end
+	return out
+end
+
+function ladder.cascade(want, list)
+	local hit = false
+	for _, c in ipairs(list) do if c.cvar:find("^graphics") then hit = true end end
+	if not hit then return end
+	for cvar, v in pairs(want) do
+		local now = current(cvar)
+		if now and not same(cvar, now, v) then
+			if ns.debug then ns.debug("smart cascade moved %s %s -> %s", cvar, tostring(v), tostring(now)) end
+			if ladder.cascadeFix then put(cvar, v, "smart mode (" .. activeMode().name .. ")") end
+		end
+	end
 end
 
 -- A zone the player left within the last 10 minutes (not behind a loading screen).
@@ -1206,7 +1251,11 @@ local function finishStep(after)
 		writeBatch(back, now())
 		a.noGain = (a.noGain or 0) + 1
 		-- Under the raid set the other settings change nothing: no zone limit is learned from it.
-		if a.noGain >= MEASURE.noGainCuts and not ladder.raidSet() then a.ceiling, a.noGain = { fps = before, t = time() }, nil end
+		if a.noGain >= MEASURE.noGainCuts and not ladder.raidSet() then
+			a.ceiling, a.noGain = { fps = before, t = time() }, nil
+			local cand = candidate()
+			if cand and math.abs(before - cand) <= cand * MEASURE.limitNear then confirmCeiling() end
+		end
 		if ns.debug then ns.debug("smart cut gained %.1f%%, undone", gain) end
 		return
 	end
@@ -1317,6 +1366,17 @@ function fight.learnBoss(a, med)
 	if ns.debug then ns.debug("smart boss fight %.1f fps, boss position %s", med, tostring(a.bossPos)) end
 end
 
+-- Another addon keeps writing graphics settings (Apply counts them for 10 minutes): Smart waits, said once a session.
+function ladder.rival()
+	local Apply = ns.Apply
+	if not (Apply and Apply.OutsideWrites) then return false end
+	local ok, o = pcall(Apply.OutsideWrites)
+	if not (ok and type(o) == "table" and (tonumber(plain(o.count)) or 0) >= CALM.rivalAt) then return false end
+	if not calm.rivalSaid and ns.log then ns.log("Forever Smart Graphics: another addon keeps changing graphics settings, so Smart mode is paused. It goes on 10 minutes after the changes stop.") end
+	calm.rivalSaid = true
+	return true
+end
+
 -- Where the batch after a fight goes: the trash fight position, or after a wipe here the boss one when deeper.
 function fight.posFor(a)
 	if type(a) ~= "table" then return nil end
@@ -1406,12 +1466,16 @@ end
 -- costly raise above the profile).
 local function raise(m, med, goal, atCeil, t)
 	local a = areaEntry()
+	-- Above the profile at a ceiling, or on real headroom with no limit known and none for 5 minutes of reads (an
+	-- uncapped strong machine; a change of scene mixes two flat tops for less than that).
+	local unflat = calm.unflatAt and now() - calm.unflatAt >= LONG
+	local above = atCeil or (not m.battery and med >= goal * m.raiseAt and unflat and not ceiling())
 	local list
 	if atCeil and not freeOn() and not (a and recent(a.freeCost)) then list = freeBatch(true) end
 	local kind = list and #list > 0 and "free" or "cost"
 	if kind == "cost" then
 		list = med >= goal * m.raiseAt and nextRaises((med / (goal * PROBE.keepHeadroom) - 1) * 100) or {}
-		local cvar, from, to = pickRaise(atCeil)
+		local cvar, from, to = pickRaise(above)
 		if #list == 0 and cvar then list = { { cvar = cvar, from = from, to = to } } end
 		-- A render scale raise held here with no loss: the next takes two rungs in one write (one stutter, not two).
 		if #list == 1 and cvar == SCALE and atCeil and a and a.scaleRun == "double" then
@@ -1551,6 +1615,9 @@ function decide()
 	if not (ns.Catalog and ns.Catalog.LIST and ns.Apply) or not currentLocKey() then return end
 	local m, t = activeMode(), now()
 	if inCombat() then return setStatus("in combat") end
+	if ladder.rival() then return setStatus("rival") end
+	-- Before a pull nothing else moves (a render scale rung left out there would stutter now).
+	if calm.pullAt and t - calm.pullAt < CALM.prePull then return setStatus("pre-pull") end
 	-- The raise half of a zone entry, once the player stands still.
 	local held = calm.held
 	if held and calm.mayRaise(t) then
@@ -1638,7 +1705,7 @@ function decide()
 	local locked = a and a.lockUntil and time() < a.lockUntil
 	local waiting = a and a.waitUntil and time() < a.waitUntil
 	-- Fights here already run under the lowering line: a raise between pulls would make them slower.
-	local fightsSlow = a and a.combatFps and a.combatFps < goal * m.lowerAt
+	local fightsSlow = a and a.combatFps and recent(a.combatAt) and a.combatFps < goal * m.lowerAt
 	local room = (atCeil or med >= goal * m.raiseAt) and not fightsSlow
 	if room and not locked and not waiting and t >= calm.settleUntil and t - calm.lastChange >= m.raiseDwell then return raise(m, med, goal, atCeil, t) end
 	setStatus(now() < preUntil and "pre-adjusted" or "holding")
@@ -1772,6 +1839,14 @@ end
 
 -- Sampler ---------------------------------------------------------------------------------------------------------
 
+-- The once-a-second work after sampling. Its first error stops it for the session (Smart off and on clears it).
+function sampler.tail(fps)
+	if bucketHook then bucketHook(fps) end
+	if adjust and adjust.running then return adjustTick(fps) end
+	if Smart.Enabled() then return decide() end
+	if not bucketHook then watch(fps) end
+end
+
 local function onUpdate(_, elapsed)
 	frames, spent = frames + 1, spent + elapsed
 	if elapsed > worstFrame then worstFrame = elapsed end
@@ -1797,11 +1872,12 @@ local function onUpdate(_, elapsed)
 	end
 	if bucketNo % 10 == 0 then updateCeiling() end
 	frames, spent, worstFrame = 0, 0, 0
-	if away then return end
-	if bucketHook then bucketHook(fps) end
-	if adjust and adjust.running then return adjustTick(fps) end
-	if Smart.Enabled() then return decide() end
-	if not bucketHook then watch(fps) end
+	if away or calm.err then return end
+	local ok, err = pcall(sampler.tail, fps)
+	if ok then return end
+	calm.err = tostring(err)
+	if ns.debug then ns.debug("smart stopped after an error: %s", calm.err) end
+	setStatus("paused (error)")
 end
 
 -- keepProbe: a fight only suspends a probe; it is judged on the valid seconds after this warm-up.
@@ -1883,7 +1959,7 @@ end
 local function settingsChanged()
 	local smart = cfg()
 	for _, a in pairs(smart and smart.areas or {}) do
-		if type(a) == "table" then a.best, a.settledFps, a.waitUntil = nil, nil, nil end
+		if type(a) == "table" then a.best, a.settledFps, a.waitUntil, a.combatFps, a.combatAt = nil, nil, nil, nil, nil end
 	end
 	if not (Smart.Enabled() and ns.Catalog and ns.Catalog.LIST) then return end
 	local live, floor = current(SCALE), scaleFloor()
@@ -1927,7 +2003,7 @@ function Smart.SetEnabled(on)
 	end
 	if on and Apply and Apply.SetSwitching and type(options) == "table" and options.switching == false then Apply.SetSwitching(true) end
 	local was = smart.enabled
-	smart.enabled = not not on
+	smart.enabled, calm.err = not not on, nil
 	if on and adjust and adjust.running then stopAdjust() end
 	startSampler()
 	if smart.enabled then warm() end
@@ -2086,6 +2162,7 @@ local PLAIN = {
 	off = "Off", warming = "Settling in", ["pre-adjusted"] = "Settling in", ["holding (settling)"] = "Settling in",
 	holding = "Steady", ["best look at target"] = "Steady", lowering = "Lowering detail for FPS",
 	["raising (testing)"] = "Trying more detail", ["at floor"] = "At its lowest settings", ["in combat"] = "Paused for the fight",
+	["pre-pull"] = "Getting ready for the pull", rival = "Another addon is changing graphics", ["paused (error)"] = "Paused after an error",
 }
 
 -- The status in the player's words.
@@ -2094,6 +2171,8 @@ function Smart.StatusText()
 	if s.calm and s.status ~= "off" then return "Waiting for you to stand still" end
 	return PLAIN[s.status] or "Steady"
 end
+
+function Smart.LastError() return calm.err end
 
 function Smart.Ladder()
 	local out = {}
@@ -2139,7 +2218,7 @@ function Smart.ResetLearning(key)
 				a.pos, a.best, a.settledFps, a.cpu, a.cpuLow, a.freeFree, a.freeCost = nil, nil, nil, nil, nil, nil, nil
 				a.ceiling, a.noGain, a.lockLen, a.lockUntil, a.backoff, a.waitUntil, a.scaleRun = nil, nil, nil, nil, nil, nil, nil
 				a.fightPos, a.fightAt, a.fightCheck, a.fightGive, a.fightCpu = nil, nil, nil, nil, nil
-				a.bossPos, a.bossAt, a.bossFights = nil, nil, nil
+				a.bossPos, a.bossAt, a.bossFights, a.combatFps, a.combatAt = nil, nil, nil, nil, nil
 			end
 		end
 	else
@@ -2312,6 +2391,9 @@ end
 Smart._IsKnob, Smart._Current = isKnob, current
 function Smart._Fail(cvar) failed[cvar] = true end
 
+-- The preset cascade's rewrite (on once the game check confirms a cascade; until then a debug line only).
+function Smart._SetCascadeFix(on) ladder.cascadeFix = not not on end
+
 -- Slash commands and events ---------------------------------------------------------------------------------------
 
 local function onOff(word)
@@ -2327,8 +2409,8 @@ local function argText(args) return type(args) == "table" and table.concat(args,
 
 local function stateLine()
 	local s = Smart.State()
-	local limit = Smart.Limit()
-	local top = limit and (" (display tops out at " .. math.floor(limit + 0.5) .. ")") or ""
+	local cap, limit = capCVar(), Smart.Limit()
+	local top = cap and (" (frame cap " .. math.floor(cap + 0.5) .. ")") or limit and (" (display tops out at " .. math.floor(limit + 0.5) .. ")") or ""
 	local holding = s.goal < s.target - 0.5 and (", holding " .. math.floor(s.goal + 0.5)) or ""
 	return ("Smart (%s): %s, %s fps, target %d%s%s"):format(s.style, Smart.StatusText(), tostring(s.fps or "?"), s.target, holding, top)
 end
@@ -2501,6 +2583,28 @@ ns.On("ENCOUNTER_END", function(_, _, _, _, success)
 	if a then a.fightGive = math.max(w.from, recent(a.fightAt) and tonumber(a.fightPos) or -math.huge) end
 end)
 
+-- A ready check or a pull countdown: the zone's fight position (in an instance, its boss position when deeper) goes on
+-- now, out of combat, without the stutter rungs; raises wait a minute. No fight memory, nothing.
+function fight.prePull()
+	if inCombat() or loading or not canAct() then return end
+	local a = areaEntry()
+	ladder.fits(a)
+	local p = fight.posFor(a)
+	local b = a and areaKey and areaKey:find("^instance:") and recent(a.bossAt) and tonumber(a.bossPos)
+	if b and (not p or b > p) then p = b end
+	local at = posNow()
+	if not p or p <= at then return end
+	local list = {}
+	for _, c in ipairs(nextCuts(p - at, math.huge, math.huge)) do if not TRACKS.hitchy[c.cvar] then list[#list + 1] = c end end
+	if writeBatch(list, now()) == 0 then return end
+	learnStep.active, calm.pullAt = false, now()
+	setStatus("pre-pull")
+end
+
+ns.On("READY_CHECK", fight.prePull)
+ns.On("START_PLAYER_COUNTDOWN", fight.prePull)
+ns.On("START_TIMER", fight.prePull)
+
 ns.On("PLAYER_STARTED_MOVING", function() calm.moving = true end)
 ns.On("PLAYER_STOPPED_MOVING", function() calm.moving, calm.movedAt = false, now() end)
 
@@ -2517,7 +2621,7 @@ end)
 -- A probe not yet judged is suspended, not reverted: a write at the pull would stutter and Apply would hold it to the
 -- end of the fight anyway. Combat seconds are not valid; it is judged after the fight against its own "before".
 ns.On("FSG_COMBAT_START", function()
-	learnStep.active, fight.boss = false, calm.encounter
+	learnStep.active, fight.boss, calm.pullAt = false, calm.encounter, nil
 	if fight.n == 0 then return end
 	for i = 1, HIST_BINS do fight.hist[i] = 0 end
 	fight.n = 0
