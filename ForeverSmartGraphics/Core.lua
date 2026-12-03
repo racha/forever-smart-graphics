@@ -178,6 +178,16 @@ local function repairValues(values, path, fix)
 	return out
 end
 
+-- Locks are new in 1.1.1: kept for Catalog cvars set to true, the rest dropped without a repaired line.
+local function cleanLocks(locks)
+	local out = {}
+	for cvar, on in pairs(asTable(locks)) do
+		local entry = on == true and type(cvar) == "string" and ns.Catalog.Get(cvar)
+		if entry then out[entry.cvar] = true end
+	end
+	return next(out) and out or nil
+end
+
 local function repairProfiles(db, fix, newer)
 	local profiles = {}
 	for id, profile in pairs(db.profiles) do
@@ -186,7 +196,7 @@ local function repairProfiles(db, fix, newer)
 		else
 			local name = type(profile.name) == "string" and profile.name:match("^%s*(.-)%s*$") or ""
 			if name == "" then name = id == "default" and "Default" or id end
-			profiles[id] = { id = id, name = ns.Cut(name, NAME_MAX), values = newer and asTable(profile.values) or repairValues(profile.values, "profiles." .. id, fix) }
+			profiles[id] = { id = id, name = ns.Cut(name, NAME_MAX), values = newer and asTable(profile.values) or repairValues(profile.values, "profiles." .. id, fix), locks = cleanLocks(profile.locks) }
 		end
 	end
 	if not profiles.default then fix("profiles.default") end

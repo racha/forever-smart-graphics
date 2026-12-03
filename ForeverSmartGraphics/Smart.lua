@@ -5,11 +5,13 @@
 -- API (ns.Smart):
 --   Enabled(), SetEnabled(on), SetTarget(fps) 20-240, SetFloor(scale) 0.33-1.0, SetScaleMax(scale) 1.0-2.0
 --   State()                 { status, fps, target, goal, ceiling, cap, pos, best, locKey, area = { key, name } | nil,
---                             goalKey, paceKey, style, last = { cvar, from, to, t }, low1, hitches, raidSet, calm, capped }
+--                             goalKey, paceKey, style, last = { cvar, from, to, t }, low1, hitches, raidSet, calm, capped,
+--                             locked }
 --                           (one reused table); goal = min(target, ceiling x 0.97); ceiling = the highest sustained fps
 --                           (or maxFPS); low1 = 1% low fps, hitches = frames over 50 ms per minute (nil under 60 s);
 --                           raidSet = the game's raid set limits Smart to render scale; calm = a raise waits for the
 --                           player to stand still; capped = our frame cap at the target is applied
+--                           locked = settings locked in the profile in use (Profiles.Locks), which Smart leaves alone
 --                           status "off"|"warming"|"holding"|"holding (settling)"|"lowering"|"raising (testing)"|
 --                           "at floor"|"best look at target"|"pre-adjusted"|"in combat"|"pre-pull"|"rival"|"paused (error)";
 --                           StatusText() the player's words
@@ -228,7 +230,7 @@ local learnStep = { active = false }
 local adjRing = {}
 for i = 1, ADJ.hold do adjRing[i] = 0 end
 -- The ladder for the current base values and goal: built on demand, dropped when either changes.
-local ladder = { dirty = true, rungs = {}, ups = {}, bonus = {} }
+local ladder = { dirty = true, rungs = {}, ups = {}, bonus = {}, locked = {} }
 local baseVals
 local startSampler, refresh, areaEntry, openRegion, offer, decide
 
@@ -653,10 +655,21 @@ function ladder.supported(cvar, value)
 	return not (ok and yes == false)
 end
 
+-- The settings the player locked in the profile in use (Engine's Profiles.Locks): never a rung on any track.
+function ladder.locks()
+	local Profiles, Location = ns.Profiles, ns.Location
+	if not (Profiles and Profiles.Locks and Location and Location.ProfileFor) then return {} end
+	local ok, locks = pcall(function()
+		return Profiles.Locks(Location.ProfileFor(Location.Current and Location.Current() or nil))
+	end)
+	return ok and type(locks) == "table" and locks or {}
+end
+
 local function buildLadder()
 	local Catalog = ns.Catalog
 	local m, raid, floor = activeMode(), currentLocKey() == "raid", scaleFloor()
-	local raidSet = ladder.raidSet()
+	local raidSet, locked = ladder.raidSet(), ladder.locks()
+	ladder.locked = locked
 	local base = baseValues()
 	local v = {}
 	for cvar, value in pairs(base) do v[cvar] = value end
@@ -682,7 +695,7 @@ local function buildLadder()
 	local function run(e, pin)
 		local cvar = e.cvar
 		local entry = Catalog.Get(cvar)
-		if not (isKnob(entry) and v[cvar] ~= nil) or (raidSet and not TRACKS.raidSet[cvar]) then return end
+		if not (isKnob(entry) and v[cvar] ~= nil) or (raidSet and not TRACKS.raidSet[cvar]) or locked[cvar] then return end
 		if cvar == SCALE then
 			local stop = e.stop == "floor" and floor or math.max(e.stop, floor)
 			while v[cvar] > stop + HALF do add(rungs, cvar, round2(math.max(stop, v[cvar] - SCALE_STEP)), e.front) end
@@ -697,7 +710,7 @@ local function buildLadder()
 		end
 	end
 	-- A profile above native: that part goes first under load.
-	if v[SCALE] and v[SCALE] > SCALE_MAX + HALF and isKnob(Catalog.Get(SCALE)) then
+	if v[SCALE] and v[SCALE] > SCALE_MAX + HALF and isKnob(Catalog.Get(SCALE)) and not locked[SCALE] then
 		while v[SCALE] > SCALE_MAX + HALF do add(rungs, SCALE, round2(math.max(SCALE_MAX, v[SCALE] - SCALE_STEP)), true) end
 	end
 	local cpuFirst = m.cpuFirst or zoneCpu()
@@ -738,7 +751,7 @@ local function buildLadder()
 	end
 	for _, cvar in ipairs(TRACKS.up) do
 		local entry = Catalog.Get(cvar)
-		if isKnob(entry) and v[cvar] ~= nil and not (raidSet and not TRACKS.raidSet[cvar]) then
+		if isKnob(entry) and v[cvar] ~= nil and not (raidSet and not TRACKS.raidSet[cvar]) and not locked[cvar] then
 			if cvar == SCALE then
 				scaleUp(math.min(SCALE_MAX, top))
 			else
@@ -751,11 +764,11 @@ local function buildLadder()
 		end
 	end
 	-- Above native, last: up to the player's maximum.
-	if isKnob(Catalog.Get(SCALE)) and v[SCALE] ~= nil then scaleUp(top) end
+	if isKnob(Catalog.Get(SCALE)) and v[SCALE] ~= nil and not locked[SCALE] then scaleUp(top) end
 	-- The free track: each zero-gain knob at its top, moved as one batch.
 	for _, cvar in ipairs(TRACKS.free) do
 		local entry, gain = Catalog.Get(cvar), measuredGain(cvar)
-		local free = not (raidSet or (gain and gain >= MEASURE.notFree))
+		local free = not (raidSet or locked[cvar] or (gain and gain >= MEASURE.notFree))
 		if free and isKnob(entry) and base[cvar] ~= nil and entry.max and base[cvar] < entry.max - 1e-6 and ladder.supported(cvar, entry.max) then bonus[#bonus + 1] = { cvar = cvar, from = base[cvar], to = entry.max } end
 	end
 	return rungs, ups, bonus
@@ -1034,7 +1047,7 @@ local function put(cvar, to, reason)
 	local Apply = ns.Apply
 	if not (Apply and Apply.Write) then return false end
 	local ok, written, why = pcall(Apply.Write, cvar, to, reason)
-	if ok and written and cvar == SCALE then
+	if ok and written and cvar == SCALE and not ladder.locks()[ladder.sharp] then
 		local original = type(ns.db) == "table" and type(ns.db.original) == "table" and ns.db.original[ladder.sharp]
 		local base = baseValues()
 		local want = ladder.sharpFor(to, current("ResampleQuality"), base[ladder.sharp] or original, base[SCALE])
@@ -2133,6 +2146,11 @@ function Smart.State()
 	end
 	local rate, k = sampler.slowRate(-math.huge, LONG)
 	state.hitches = k >= MEASURE.statMin and rate or nil
+	state.locked = 0
+	if ns.Catalog and ns.Catalog.LIST then
+		local locks = ladder.locks()
+		for _, entry in ipairs(ns.Catalog.LIST) do if isKnob(entry) and locks[entry.cvar] then state.locked = state.locked + 1 end end
+	end
 	if not Smart.Enabled() then state.status = "off" end
 	return state
 end
@@ -2259,7 +2277,9 @@ function Smart.Adjust(key, values)
 	local cutsOnly = zone and not calm.exact and Smart.Enabled() and ladder.revisit(a)
 	for cvar, value in pairs(want) do
 		local v = current(cvar)
-		if v and (keep or cutsOnly and value > v + tol(cvar)) then
+		if ladder.locked[cvar] then
+			out[cvar] = value
+		elseif v and (keep or cutsOnly and value > v + tol(cvar)) then
 			out[cvar] = v
 		elseif wait and v and value > v + tol(cvar) then
 			out[cvar], calm.held = v, { pos = pos, free = free }
@@ -2268,7 +2288,7 @@ function Smart.Adjust(key, values)
 		end
 	end
 	if calm.held then calm.mayRaise(now()) end
-	local sharp = out[SCALE] and out[ladder.sharp] and ladder.sharpFor(out[SCALE], out.ResampleQuality, out[ladder.sharp], values[SCALE])
+	local sharp = not ladder.locked[ladder.sharp] and out[SCALE] and out[ladder.sharp] and ladder.sharpFor(out[SCALE], out.ResampleQuality, out[ladder.sharp], values[SCALE])
 	if sharp then out[ladder.sharp] = sharp end
 	-- Another location type's values were only borrowed for this answer.
 	if key ~= locKey then

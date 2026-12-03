@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.1-beta.1 — 2026-12-03
+
+- New: lock a setting so Smart mode leaves it alone. Every setting on a profile's page has a padlock: click it, or press the lock button on a gamepad. A locked setting stays at the profile's value while Smart mode is on, in every place, fight and pull. A lock in Default covers every profile. The Smart mode page says how many settings are locked, and `/fsg report` lists them.
+- Thanks to Stiopka for suggesting locks.
+
 ## 1.1.0 — 2026-12-02
 
 - New: settings ready for the pull. On a ready check or a pull countdown, Smart mode applies the settings it remembers for fights in that place before the fight starts. Nothing changes during the fight itself.

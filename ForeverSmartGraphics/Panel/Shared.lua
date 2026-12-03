@@ -256,6 +256,13 @@ UI.L = {
 	TARGET_TIP = "The frame rate Smart mode holds. Your FPS cap wins if it is lower.",
 	CAP_TARGET = "Cap FPS at my target",
 	CAP_BATTERY = "Battery Saver always caps FPS at your target.",
+	LOCK = "Lock",
+	UNLOCK = "Unlock",
+	LOCK_TIP = "Lock it to keep Smart mode from changing it.",
+	LOCKED_TIP = "Locked: Smart mode leaves this at %s.",
+	LOCKED_DEFAULT_TIP = "Locked in Default: Smart mode leaves this at %s. Unlock it in Default.",
+	LOCKED_LINE_ONE = "1 setting locked in this profile. Smart mode leaves it alone.",
+	LOCKED_LINE = "%d settings locked in this profile. Smart mode leaves them alone.",
 	HEALTH_OUTSIDE = "Another addon changed %s %d times in the last 10 minutes.",
 	HEALTH_ERROR = "Smart mode stopped after an error. Type /reload, or /fsg report for details.",
 	CAP_TARGET_TIP = "The game never draws more frames than your target: steadier, cooler and easier on the battery. With Balanced or Fidelity, spare time under the cap still goes into looks. Your own frame cap comes back when this is off.",
@@ -1904,8 +1911,9 @@ N.CONTAINER_W = N.W - N.CONTAINER_X - N.RIGHT
 N.CONTAINER_H = N.H - N.LIST_Y - N.BOTTOM
 N.ROW_W = N.CONTAINER_W - N.PAD_LEFT - N.BAR_W
 N.CENTER = N.ROW_W / 2
--- Ours, right of the native control column: the reset icon and the FPS impact column.
-N.RESET_X, N.IMPACT_X = N.ROW_W - 92, N.ROW_W - 68
+-- Ours, right of the native control column: the reset icon, the padlock and the FPS impact column. The slider's
+-- value text runs up to the reset icon, so the padlock sits right of it and the impact column is 58 wide.
+N.RESET_X, N.LOCK_X, N.IMPACT_X = N.ROW_W - 94, N.ROW_W - 74, N.ROW_W - 58
 N.IMPACT_W = N.ROW_W - N.IMPACT_X
 UI.N = N
 

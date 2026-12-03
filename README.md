@@ -20,6 +20,7 @@ Prefer full control? Build your own profiles and have them switch by themselves 
   - It remembers every zone and applies its settings in one go when you enter. It changes nothing in combat.
   - On a ready check or a pull countdown it applies the settings it remembers for fights there, before the pull.
   - If another addon keeps changing graphics settings, it pauses instead of fighting it.
+  - **Locks**: a padlock on each profile setting keeps Smart mode from changing it. A lock in Default covers every profile.
   - It tells you when graphics aren't what holds your FPS back, such as a busy city limited by your processor, and names the busiest addons.
   - In raids and battlegrounds, one button lets Smart mode handle the game's separate Raid and Battleground graphics settings. They come back when Smart mode is off.
 - **Measure this machine**: on the Smart mode page, a 6-minute run, standing still outdoors, that finds what each setting costs on your own computer, so Smart mode lowers the right ones first. Everything is put back at the end.

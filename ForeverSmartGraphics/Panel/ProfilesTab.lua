@@ -4,13 +4,16 @@
 -- Copy, Rename, Delete and Use everywhere in a fixed bar; a legend, the Quality preset, then Quality / Render /
 -- Detail as fold sections, one row per Catalog setting with the control the game's Graphics options use (a slider for
 -- numbers, a dropdown for named levels), a reset icon while the profile sets its own value, its FPS impact, and what
--- Smart mode runs it at right now when that differs. X or a right-click puts a value back to following.
+-- Smart mode runs it at right now when that differs. X or a right-click puts a value back to following. A padlock
+-- (Y on the pad) keeps Smart mode off a setting: always shown when locked, dimmed when the lock is Default's (unlocked
+-- there only), otherwise only on the hovered or focused row.
 local _, ns = ...
 local UI = ns.UI
 local L = UI.L
 local N = UI.N
 
 local ORIGINAL = "your original"
+local LOCK_ATLAS, LOCK_SIZE, LOCK_DIM = "QuestSharing-Padlock", 14, 0.45
 local RESET_SIZE, LIST_ROW_H, LIST_ROW_GAP, EDIT_W, BAR_LEFT, BAR_RIGHT, BAR_GAP = 18, 44, 4, 60, 7, -20, 6
 local NOW_COLOR = { 0.4, 0.8, 1 }
 
@@ -67,6 +70,31 @@ local function clear(cvar)
 	ns.Profiles.SetValue(profileOf().id, cvar, nil)
 	UI.UserEdit()
 	refresh()
+end
+
+-- nil, "own" or "default" (Default's lock, seen on another profile); nil while Profiles has no locks.
+local function lockOf(cvar) return ns.Profiles.Locked and ns.Profiles.Locked(profileOf().id, cvar) end
+
+local function toggleLock(cvar)
+	local state = lockOf(cvar)
+	if not ns.Profiles.SetLock or state == "default" then return end
+	ns.Profiles.SetLock(profileOf().id, cvar, not state)
+	refresh()
+end
+
+local function lockLine(cvar, state)
+	local value = valueOf(cvar)
+	value = value ~= nil and ns.Catalog.Format(cvar, value) or "-"
+	if state == "own" then return string.format(L.LOCKED_TIP, value) end
+	if state == "default" then return string.format(L.LOCKED_DEFAULT_TIP, value) end
+	return L.LOCK_TIP
+end
+
+local function showLock(row)
+	local lock = row.lock
+	if not lock then return end
+	if row.lockState then return lock:SetAlpha(row.lockState == "default" and LOCK_DIM or 1) end
+	lock:SetAlpha((row.hovered or row.focused or lock.hovered) and 1 or 0)
 end
 
 local function openEditor(id)
@@ -448,7 +476,7 @@ local function nowValue(cvar, value)
 	return now
 end
 
-local function editTip(entry, own, source, now)
+local function editTip(entry, own, source, now, state)
 	local lines = {}
 	if entry.desc then lines[1] = entry.desc end
 	lines[#lines + 1] = UI.ImpactLine(entry)
@@ -466,8 +494,10 @@ local function editTip(entry, own, source, now)
 	lines[#lines + 1] = dim(UI.ControlKind(entry) == "dropdown" and UI.ByMode(L.CHOICE_TIP, L.CHOICE_TIP_MOUSE) or UI.ByMode(L.STEPPER_TIP, L.SLIDER_TIP_MOUSE))
 	if entry.heavy then lines[#lines + 1] = dim(L.HEAVY_TIP) end
 	if own then lines[#lines + 1] = dim(profileOf().id == "default" and L.CLEAR_DEFAULT_TIP or L.CLEAR_TIP) end
+	if ns.Profiles.Locked then lines[#lines + 1] = dim(lockLine(entry.cvar, state)) end
 	local actions = { { "PAD1", L.SELECT } }
-	if own then actions[2] = { "PAD3", L.CLEAR } end
+	if own then actions[#actions + 1] = { "PAD3", L.CLEAR } end
+	if ns.Profiles.SetLock and state ~= "default" then actions[#actions + 1] = { "PAD4", state and L.UNLOCK or L.LOCK } end
 	return { title = entry.label, lines = lines, actions = actions, mouse = own and { L.RIGHT_CLEAR }, side = "above" }
 end
 
@@ -483,6 +513,16 @@ local function buildRow(content, entry)
 	row.reset = UI.IconButton(row, "common-icon-undo", RESET_SIZE, { title = L.RESET_VALUE, lines = { L.RESET_VALUE_TIP }, side = "left" })
 	row.reset:SetPoint("LEFT", row, "LEFT", N.RESET_X, 0)
 	row.reset.action = function() clear(entry.cvar) end
+	if ns.Profiles.SetLock and ns.Profiles.Locked then
+		row.lockTip = { title = L.LOCK, lines = {}, side = "left" }
+		row.lock = UI.IconButton(row, LOCK_ATLAS, LOCK_SIZE, row.lockTip)
+		row.lock:SetPoint("LEFT", row, "LEFT", N.LOCK_X, 0)
+		row.lock.action = function() toggleLock(entry.cvar) end
+		row.lock:HookScript("OnEnter", function(self) self.hovered = true; showLock(row) end)
+		row.lock:HookScript("OnLeave", function(self) self.hovered = false; showLock(row) end)
+		row:HookScript("OnEnter", function() row.hovered = true; showLock(row) end)
+		row:HookScript("OnLeave", function() row.hovered = false; showLock(row) end)
+	end
 	row.impact = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	row.impact:SetPoint("LEFT", N.IMPACT_X, 0)
 	row.impact:SetWidth(N.IMPACT_W)
@@ -552,6 +592,16 @@ local function drawRow(row, nodes)
 		row.slider.value:SetFontObject(font)
 	end
 	row.reset:SetShown(own and not off)
+	local state = not off and lockOf(cvar) or nil
+	if row.lock then
+		row.lock:SetShown(not off)
+		row.lockState = state
+		-- A closed window drops its focus without telling the row; the node below sets it again when it keeps it.
+		row.focused = window.focus and window.focus.region == row or false
+		row.lockTip.title = state and L.UNLOCK or L.LOCK
+		row.lockTip.lines[1] = lockLine(cvar, state)
+		showLock(row)
+	end
 	local level = UI.ImpactOf(entry)
 	row.impact:SetText(level and L.IMPACT[level] or "")
 	if level then row.impact:SetTextColor(unpack(off and DIM or UI.ImpactColor(level))) end
@@ -569,11 +619,23 @@ local function drawRow(row, nodes)
 	local open = row.choice and function() openChoice(row) end or nil
 	row.onClick = open
 	row.onRightClick = own and function() clear(cvar) end
+	local prompts, focus = {}, UI.RowFocus(row)
+	if own then prompts[#prompts + 1] = { "PAD3", L.CLEAR } end
+	if row.lock and state ~= "default" then prompts[#prompts + 1] = { "PAD4", state and L.UNLOCK or L.LOCK } end
 	nodes[#nodes + 1] = UI.Node(window, row, open, {
-		cursorX = N.LABEL_X - 6, noSide = true, onFocus = UI.RowFocus(row), tip = editTip(entry, own, source, now), tipRegion = row.tipAnchor,
-		prompts = own and { { "PAD3", L.CLEAR } } or nil,
+		cursorX = N.LABEL_X - 6, noSide = true, tip = editTip(entry, own, source, now, state), tipRegion = row.tipAnchor,
+		prompts = #prompts > 0 and prompts or nil,
+		onFocus = function(focused)
+			focus(focused)
+			row.focused = focused
+			showLock(row)
+		end,
 		onDir = function(dir) return step(cvar, dir) end,
 		onKey = function(key)
+			if key == "PAD4" and row.lock then
+				toggleLock(cvar)
+				return true
+			end
 			if key ~= "PAD3" then return end
 			if own then clear(cvar) end
 			return true

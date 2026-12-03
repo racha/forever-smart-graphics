@@ -735,6 +735,10 @@ function ns.Report()
 	local loc = active.loc
 	add("Place", tostring(loc.name) .. " (" .. tostring(ns.Location.LABELS[loc.key] or loc.key) .. ", " .. tostring(loc.overrideKey) .. ")")
 	add("Profile", active.profileName .. " (" .. (SOURCE_WORDS[active.source] or active.source) .. ")" .. (db.options.switching and "" or ", addon turned off"))
+	local locked = {}
+	for cvar in pairs(ns.Profiles.Locks(active.profileId)) do locked[#locked + 1] = Catalog.Get(cvar).label end
+	table.sort(locked)
+	add("Locked", locked[1] and table.concat(locked, ", ") or "none")
 	smartLines(add)
 	local limits = {}
 	for cvar, value in pairs(db.limits) do limits[#limits + 1] = Catalog.Get(cvar).label .. " " .. (db.limitSides[cvar] or "max") .. " " .. Catalog.Format(cvar, value) end

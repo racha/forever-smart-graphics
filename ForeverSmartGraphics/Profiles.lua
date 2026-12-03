@@ -85,7 +85,9 @@ end
 function Profiles.Copy(id)
 	local profile = Profiles.Get(id)
 	if not profile then return nil end
-	return Profiles.Create(profile.name .. " copy", profile.values)
+	local copy = Profiles.Create(profile.name .. " copy", profile.values)
+	for cvar in pairs(profile.locks or {}) do Profiles.SetLock(copy, cvar, true) end
+	return copy
 end
 
 -- The final name, or nil (unknown id, Default, or an empty name).
@@ -127,6 +129,38 @@ function Profiles.SetValue(id, cvar, value)
 	profile.values[entry.cvar] = clamped
 	changed(id)
 	return true
+end
+
+-- A lock keeps Smart mode off a setting; a lock in Default covers every profile. False for an unknown profile or cvar.
+function Profiles.SetLock(id, cvar, on)
+	local profile, entry = Profiles.Get(id), ns.Catalog.Get(cvar)
+	if not (profile and entry) then return false end
+
+	profile.locks = profile.locks or {}
+	profile.locks[entry.cvar] = on and true or nil
+	if not next(profile.locks) then profile.locks = nil end
+	changed(id)
+	return true
+end
+
+-- nil, "own", or "default" (locked in Default, seen from another profile).
+function Profiles.Locked(id, cvar)
+	local entry = ns.Catalog.Get(cvar)
+	if not entry then return nil end
+
+	local profile = Profiles.Get(id)
+	if id ~= DEFAULT and (db().profiles[DEFAULT].locks or {})[entry.cvar] then return "default" end
+	if profile and (profile.locks or {})[entry.cvar] then return "own" end
+end
+
+-- Default's locks plus the profile's, always a table (unknown id = Default).
+function Profiles.Locks(id)
+	local out = {}
+	for _, profileId in ipairs({ DEFAULT, id }) do
+		local profile = db().profiles[profileId]
+		for cvar in pairs(profile and profile.locks or {}) do out[cvar] = true end
+	end
+	return out
 end
 
 function Profiles.Inherited(id, cvar)

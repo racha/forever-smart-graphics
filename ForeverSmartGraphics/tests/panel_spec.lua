@@ -157,6 +157,20 @@ local function stubNS(withSmart)
 		for i, v in ipairs(db.profileOrder) do if v == id then table.remove(db.profileOrder, i) end end
 	end
 	function P.SetValue(id, cvar, value) call("SetValue", id, cvar, value) db.profiles[id].values[cvar] = value; ns.Fire("FSG_PROFILES_CHANGED", id) end
+	-- The profile-locks contract (Engine): own locks per profile, Default's cover every other profile.
+	local function locksOf(id) return (db.profiles[id] or {}).locks or {} end
+	function P.SetLock(id, cvar, on)
+		call("SetLock", id, cvar, on)
+		if not db.profiles[id] then return false end
+		db.profiles[id].locks = db.profiles[id].locks or {}
+		db.profiles[id].locks[cvar] = on and true or nil
+		ns.Fire("FSG_PROFILES_CHANGED", id)
+		return true
+	end
+	function P.Locked(id, cvar)
+		if id ~= "default" and locksOf("default")[cvar] then return "default" end
+		if locksOf(id)[cvar] then return "own" end
+	end
 	function P.Inherited(id, cvar)
 		if id ~= "default" and db.profiles.default.values[cvar] ~= nil then return db.profiles.default.values[cvar], "Default" end
 		return 1, "your original"
@@ -213,7 +227,7 @@ local function stubNS(withSmart)
 			end,
 			Areas = function() return ns.areas end,
 			ForgetArea = function(key) call("ForgetArea", key) end,
-			State = function() return ns.smartState or { status = db.smart.enabled and (ns.preAdjusted and "pre-adjusted" or "holding") or "off", area = ns.preAdjusted and { key = "map:85", name = "Orgrimmar" }, fps = 58, target = db.smart.target, cap = 73, locKey = "city", last = { cvar = "RenderScale", from = 0.75, to = 0.7, t = 1 } } end,
+			State = function() return ns.smartState or { status = db.smart.enabled and (ns.preAdjusted and "pre-adjusted" or "holding") or "off", area = ns.preAdjusted and { key = "map:85", name = "Orgrimmar" }, fps = 58, target = db.smart.target, cap = 73, locKey = "city", locked = ns.smartLocked, last = { cvar = "RenderScale", from = 0.75, to = 0.7, t = 1 } } end,
 			ResetLearning = function(key) call("ResetLearning", key) end,
 			DismissSuggestion = function(key) call("DismissSuggestion", key) end,
 			AdjustPlace = function(key)
@@ -2349,6 +2363,105 @@ do
 	UI.CloseAll()
 	ns.Apply.OutsideWrites, ns.Smart.LastError = outside, lastError
 	ns.outsideWrites, ns.smartError = nil, nil
+end
+
+-- 1.1.1-beta.1: profile locks. A padlock right of the reset arrow; mouse click, Y on the pad; Default's lock dimmed
+-- elsewhere and fixed there; one tip line; the Smart page counts the locks.
+do
+	local db = ns.db
+	local function openProfile(id)
+		UI.CloseAll()
+		db.options.input = "mouse"
+		UI.OpenPanel("profiles")
+		nodeWhere(function(n) return n.profileRowId == id end).region:Click()
+	end
+	local function lastTip(node) local lines = node.tip.lines; return lines[#lines] and lines[#lines].text end
+	local function hasLine(node, text) for _, l in ipairs(node.tip.lines) do if type(l) == "table" and l.text == text then return true end end end
+	local function prompted(node, key, text) for _, p in ipairs(node.prompts or {}) do if p[1] == key and p[2] == text then return true end end end
+	openProfile("p1")
+	main:Focus(row("RenderScale"))
+	local shadow = row("graphicsShadowQuality")
+	local r = shadow.region
+	check(r.lock and r.lock.icon.atlas == "QuestSharing-Padlock" and r.lock:IsShown() and r.lock:GetAlpha() == 0, "unlocked, not hovered or focused: the padlock is there but unseen")
+	check(r.lock.x == UI.N.LOCK_X and UI.N.LOCK_X >= UI.N.RESET_X + 18 and UI.N.LOCK_X + 14 <= UI.N.IMPACT_X, "right of the reset arrow, clear of the impact column")
+	r:Hover()
+	check(r.lock:GetAlpha() == 1, "hovering the row shows it")
+	r:Leave()
+	r.lock:Hover()
+	check(r.lock:GetAlpha() == 1, "moving onto the padlock keeps it")
+	check(tipLineOf(L.LOCK_TIP) and r.lockTip.title == L.LOCK, "its tip: Lock, the line")
+	check(hasLine(shadow, L.LOCK_TIP), "the row tip: Lock it to keep Smart mode from changing it.")
+	r.lock:Click()
+	r.lock:Leave()
+	check(last(ns, "SetLock")[2] == "p1" and last(ns, "SetLock")[3] == "graphicsShadowQuality" and last(ns, "SetLock")[4] == true, "a click locks it")
+	shadow, r = row("graphicsShadowQuality"), row("graphicsShadowQuality").region
+	local want = string.format(L.LOCKED_TIP, "High")
+	check(r.lock:GetAlpha() == 1 and r.lockTip.title == L.UNLOCK and r.lockTip.lines[1] == want and hasLine(shadow, want), "locked: always shown, Unlock, " .. want)
+	r.lock:Click()
+	check(last(ns, "SetLock")[4] == false and row("graphicsShadowQuality").region.lock:GetAlpha() == 0, "a second click unlocks it")
+	-- The pad: Y on a focused row.
+	db.options.input = "pad"
+	main:Refresh()
+	main:Focus(row("graphicsShadowQuality"))
+	r = row("graphicsShadowQuality").region
+	check(r.lock:GetAlpha() == 1 and prompted(row("graphicsShadowQuality"), "PAD4", L.LOCK), "focused: shown, Y Lock prompt")
+	W.press(main, "PAD4")
+	check(last(ns, "SetLock")[4] == true and prompted(main.focus, "PAD4", L.UNLOCK), "Y locks; the prompt says Unlock")
+	W.press(main, "PAD4")
+	check(last(ns, "SetLock")[4] == false, "Y again unlocks")
+	check(#W.truncated() == 0, "pad: nothing cut: " .. table.concat(W.truncated(), "; "))
+	local vrs = row("vrsValar") or nil
+	if not vrs then for _, n in ipairs(main.nodes) do if n.foldKey == "hidden" then n.region:Click() end end vrs = row("vrsValar") end
+	check(vrs and not vrs.region.lock:IsShown() and not prompted(vrs, "PAD4", L.LOCK), "unsupported rows: no padlock")
+	-- Default's lock: set in Default, dimmed and fixed on City.
+	openProfile("default")
+	row("graphicsShadowQuality").region.lock:Click()
+	check(last(ns, "SetLock")[2] == "default", "Default locks its own row")
+	openProfile("p1")
+	shadow, r = row("graphicsShadowQuality"), row("graphicsShadowQuality").region
+	local calls = #ns.calls
+	want = string.format(L.LOCKED_DEFAULT_TIP, "High")
+	check(r.lock:IsShown() and math.abs(r.lock:GetAlpha() - 0.45) < 1e-9 and r.lockTip.lines[1] == want and hasLine(shadow, want), "Default's lock on City: dimmed, " .. want)
+	r.lock:Click()
+	db.options.input = "pad"
+	main:Refresh()
+	main:Focus(row("graphicsShadowQuality"))
+	check(not prompted(main.focus, "PAD4", L.LOCK) and not prompted(main.focus, "PAD4", L.UNLOCK), "no Y prompt for Default's lock")
+	W.press(main, "PAD4")
+	local changed = false
+	for i = calls + 1, #ns.calls do if ns.calls[i][1] == "SetLock" then changed = true end end
+	check(not changed and ns.Profiles.Locked("p1", "graphicsShadowQuality") == "default", "Default's lock cannot be changed on City by mouse or pad")
+	db.profiles.default.locks = nil
+	db.options.input = "mouse"
+	check(#W.truncated() == 0, "mouse: nothing cut: " .. table.concat(W.truncated(), "; "))
+	UI.CloseAll()
+	-- The Smart page line under the status.
+	db.smart.enabled = true
+	for _, n in ipairs({ 0, 1, 2 }) do
+		ns.smartLocked = n
+		UI.OpenPanel("smart")
+		local sp
+		for _, c in ipairs(main.scroll.children) do if c.lagFold then sp = c end end
+		if n == 0 then
+			check(not sp.lockLine:IsShown(), "Smart page: no line with nothing locked")
+		else
+			local text = n == 1 and "1 setting locked in this profile. Smart mode leaves it alone." or "2 settings locked in this profile. Smart mode leaves them alone."
+			check(sp.lockLine:IsShown() and sp.lockLine:GetText() == text and sp.lockLine.flowY > sp.lines[1].flowY and sp.lines[4].flowY > sp.lockLine.flowY, "Smart page: " .. text)
+		end
+		UI.CloseAll()
+	end
+	ns.smartLocked = nil
+	-- Without Engine's lock functions: no padlock, no tip line, no Y.
+	local noLocks = stubNS(true)
+	noLocks.Profiles.SetLock, noLocks.Profiles.Locked = nil, nil
+	local UIx = load(noLocks)
+	UIx.OpenPanel("profiles")
+	local mainx = UIx.Main()
+	for _, n in ipairs(mainx.nodes) do if n.profileRowId == "p1" then n.region:Click() end end
+	local bare
+	for _, n in ipairs(mainx.nodes) do if n.region.cvar == "graphicsShadowQuality" then bare = n end end
+	check(bare and not bare.region.lock and not hasLine(bare, L.LOCK_TIP) and not prompted(bare, "PAD4", L.LOCK), "without the lock functions: no padlock, no line, no Y")
+	UIx.CloseAll()
 end
 
 -- No Smart.lua: the Smart tab says so.

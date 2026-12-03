@@ -2477,6 +2477,120 @@ do
 	check("S8 rival: a broken OutsideWrites does not stop Smart", pcall(run, 30, 40) and S.LastError() == nil, S.LastError())
 end
 
+-- Profile locks (Engine's Profiles.Locks, stubbed): a locked setting is never a rung on any track, and Adjust hands
+-- Apply its profile value.
+do
+	local asked
+	local function locks(set)
+		ns.Profiles.Locks = function(id) asked = id; return copy(set) end
+		ns.Fire("FSG_PROFILES_CHANGED")
+	end
+	-- About half the target, each cut a little faster (a flat rate would read as the display's limit).
+	local function half(st)
+		local k = 0
+		for cvar, v in pairs(PROFILE) do if tonumber(st[cvar]) and st[cvar] < v - 1e-6 then k = k + 1 end end
+		return 30 * 1.02 ^ k
+	end
+	-- View distance is a cut only where it measured a real gain.
+	local S = fresh()
+	S.Measure("graphicsViewDistance", 10)
+	locks({ graphicsViewDistance = true })
+	start(S, 60)
+	run(600, half)
+	check("locks: view distance locked, 10 minutes at half the target never write it", #writesOf("graphicsViewDistance") == 0 and #decisions() > 0 and S.State().locked == 1, #decisions())
+	S = fresh()
+	S.Measure("graphicsViewDistance", 10)
+	ns.Location.ProfileFor = function() return "city1" end
+	local own = { default = { graphicsViewDistance = true }, city1 = { graphicsSSAO = true } }
+	ns.Profiles.Locks = function(id)
+		asked = id
+		local out = copy(own.default)
+		for k in pairs(own[id] or {}) do out[k] = true end
+		return out
+	end
+	ns.Fire("FSG_PROFILES_CHANGED")
+	start(S, 60)
+	run(600, half)
+	check("locks: a Default lock applies under a City profile", asked == "city1" and #writesOf("graphicsViewDistance") == 0 and #writesOf("graphicsSSAO") == 0 and #decisions() > 0 and S.State().locked == 2, asked)
+
+	-- Pre-pull: the boss position counts rungs of a ladder without the locked setting.
+	S = fresh()
+	start(S, 60)
+	enterThroughLoading("instance:5", "party", "Deep Hold")
+	run(30, 60)
+	local first
+	for _, r in ipairs(S.Ladder()) do if r.cvar ~= "RenderScale" then first = r.cvar; break end end
+	locks({ [first] = true })
+	local a = ns.db.smart.areas["instance:5"]
+	a.order, a.bossPos, a.bossAt = nil, 3, time()
+	local n = #ns.writes
+	ns.Fire("READY_CHECK")
+	check("locks: pre-pull skips a locked setting", #decisions(n) > 0 and #writesOf(first) == 0, first)
+
+	-- The Fidelity headroom raise above the profile.
+	local sec, level, values
+	S = fresh()
+	locks({ graphicsSSAO = true, RenderScale = true, graphicsViewDistance = true })
+	S.SetScaleMax(1.5)
+	S.SetGoal("fidelity")
+	start(S, 60)
+	run(900, function()
+		local now = math.floor(T)
+		if now ~= sec then sec, level = now, 150 + b4rand() * 50 end
+		return level
+	end)
+	check("locks: the Fidelity headroom raise skips a locked setting", aboveProfile() > 0 and #writesOf("graphicsSSAO") + #writesOf("RenderScale") + #writesOf("graphicsViewDistance") == 0, aboveProfile())
+	values = copy(PROFILE)
+	values.RenderScale = 1.2
+	S = fresh(values)
+	locks({ RenderScale = true })
+	local scale = 0
+	for _, r in ipairs(S.Ladder()) do if r.cvar == "RenderScale" then scale = scale + 1 end end
+	check("locks: a locked render scale above native has no rungs", scale == 0, scale)
+
+	-- Render scale and its sharpening.
+	byCvar.ResampleSharpness = { cvar = "ResampleSharpness", group = "hidden", kind = "number", min = 0, max = 2, step = 0.1 }
+	values = copy(PROFILE)
+	values.ResampleSharpness = 1
+	S = fresh(values)
+	locks({ RenderScale = true })
+	start(S, 60)
+	run(300, 40)
+	local out = S.Adjust("city", values)
+	check("locks: a locked render scale keeps its sharpening", #writesOf("RenderScale") == 0 and #writesOf("ResampleSharpness") == 0 and #decisions() > 0 and near(out.RenderScale, 1) and near(out.ResampleSharpness, 1))
+	S = fresh(values)
+	locks({ ResampleSharpness = true })
+	start(S, 60)
+	run(300, function(st) return 40 + (1 - st.RenderScale) * 100 end)
+	out = S.Adjust("city", values)
+	check("locks: a locked sharpening stays while render scale falls", #writesOf("RenderScale") > 0 and #writesOf("ResampleSharpness") == 0 and out.RenderScale < 1 and near(out.ResampleSharpness, 1), out.RenderScale)
+	byCvar.ResampleSharpness = nil
+
+	-- A lock added where the zone has a saved position: the old positions go and the setting is back at once.
+	S = fresh()
+	S.Measure("graphicsViewDistance", 10)
+	start(S, 60)
+	run(600, half)
+	a = ns.db.smart.areas["map:1"]
+	local cut, order = store.graphicsViewDistance < PROFILE.graphicsViewDistance and (a.pos or 0) > 0, a.order
+	locks({ graphicsViewDistance = true })
+	-- On the move, so the refresh would otherwise keep the lower value until the player stands still.
+	speed = 7
+	ns.Apply.Refresh()
+	speed = 0
+	local back = store.graphicsViewDistance == PROFILE.graphicsViewDistance
+	run(120, half)
+	check("locks: a lock added in a zone with a saved position takes effect at once", cut and back and a.order ~= order and store.graphicsViewDistance == PROFILE.graphicsViewDistance, store.graphicsViewDistance)
+	-- The free track drops and comes back up as one batch, without a locked knob.
+	S = fresh(MACHINE)
+	locks({ graphicsViewDistance = true })
+	start(S, 75)
+	run(600, owner(100))
+	run(960, owner(58))
+	check("locks: the free track leaves a locked setting alone", #writesOf("graphicsViewDistance") == 0 and #writesOf("graphicsShadowQuality") > 0, #writesOf("graphicsViewDistance"))
+	check("locks: no lock, none counted", fresh().State().locked == 0)
+end
+
 local function growth(seconds)
 	if jit then jit.off(); jit.flush() end
 	collectgarbage("collect")

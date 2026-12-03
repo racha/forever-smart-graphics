@@ -190,6 +190,8 @@ local function build(content, win)
 	page.nowSection = UI.Section(content, L.RIGHT_NOW)
 	page.lines = {}
 	for i = 1, 5 do page.lines[i] = UI.Description(content, i == 1 and "GameFontNormal" or i == 5 and "GameFontDisableSmall" or "GameFontHighlight") end
+	page.lockLine = UI.Description(content, "GameFontDisableSmall")
+	page.lockLine:Hide()
 	page.limitLines = UI.BottleneckLines(content)
 	page.raidNote = UI.Description(content, "GameFontHighlight")
 	page.raidButton = UI.ButtonLine(content, { "" })
@@ -394,7 +396,12 @@ local function refreshPage(content)
 		end
 	end
 	if on then
-		for _, line in ipairs(content.lines) do if line:GetText() ~= "" then flow:Add(line, LINE_H, 2, N.LABEL_X) end end
+		local locked = tonumber((Smart.State() or {}).locked) or 0
+		content.lockLine:SetText(locked == 1 and L.LOCKED_LINE_ONE or string.format(L.LOCKED_LINE, locked))
+		for i, line in ipairs(content.lines) do
+			if line:GetText() ~= "" then flow:Add(line, LINE_H, 2, N.LABEL_X) end
+			if i == 1 and locked > 0 then flow:Add(content.lockLine, LINE_H, 2, N.LABEL_X) end
+		end
 	else
 		flow:Add(content.offLine, LINE_H, 2, N.LABEL_X)
 	end

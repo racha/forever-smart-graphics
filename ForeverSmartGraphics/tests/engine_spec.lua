@@ -1938,4 +1938,47 @@ W.ns.Smart.LastError = function() error("broken") end
 assert(health(W.ns.Report()):find("Smart error: none", 1, true), "e7: a failing LastError")
 for _, who in pairs(W.player) do assert(not W.ns.Report():find(who, 1, true), "e7: no player names") end
 
+-- Profile locks: own and Default locks, copies, reload and repair, the report line.
+W = new()
+W.login()
+local P, fired = W.ns.Profiles, 0
+W.ns.On("FSG_PROFILES_CHANGED", function() fired = fired + 1 end)
+local city = P.Create("City")
+fired = 0
+assert(W.same(P.Locks(city), {}) and P.Locked(city, "graphicsShadowQuality") == nil, "locks: none at first")
+assert(P.SetLock(city, "graphicsshadowquality", true) and fired == 1, "locks: set fires the change")
+assert(P.Locked(city, "graphicsShadowQuality") == "own" and W.same(P.Locks(city), { graphicsShadowQuality = true }), "locks: own lock")
+assert(P.SetLock(city, "graphicsShadowQuality", false) and P.Locked(city, "graphicsShadowQuality") == nil and W.same(P.Locks(city), {}), "locks: cleared")
+assert(P.SetLock("p999", "graphicsShadowQuality", true) == false and P.SetLock(city, "noSuchCvar", true) == false, "locks: unknown profile or cvar")
+assert(P.SetLock("default", "RenderScale", true) and P.Locked("default", "RenderScale") == "own" and P.Locked(city, "RenderScale") == "default", "locks: Default covers every profile")
+P.SetLock(city, "RenderScale", true)
+assert(P.Locked(city, "RenderScale") == "default", "locks: Default wins over an own lock")
+P.SetLock(city, "graphicsViewDistance", true)
+assert(W.same(P.Locks(city), { RenderScale = true, graphicsViewDistance = true }) and W.same(P.Locks("p999"), { RenderScale = true }), "locks: Default plus own, unknown id is Default")
+P.SetValue(city, "graphicsViewDistance", 3)
+P.SetValue(city, "graphicsViewDistance", nil)
+assert(P.Locked(city, "graphicsViewDistance") == "own", "locks: clearing the value keeps the lock")
+local copy = P.Copy(city)
+assert(W.same(P.Get(copy).locks, P.Get(city).locks) and P.Get(copy).locks ~= P.Get(city).locks, "locks: a copy keeps them")
+local fresh = P.FromCurrent("Mine")
+assert(P.Get(fresh).locks == nil and W.same(P.Locks(fresh), { RenderScale = true }) and P.Get(P.FromPreset("low") or fresh).locks == nil, "locks: a new profile has none")
+P.Assign("outdoor", city)
+W.run(0.1)
+local lockedLine = W.ns.Report():match("Locked: [^\n]*")
+assert(lockedLine == "Locked: Render scale, View distance", "locks: the report line " .. tostring(lockedLine))
+local saved = W.copy(W.ns.db)
+W = new({ db = saved })
+W.login()
+assert(W.ns.Profiles.Locked(city, "graphicsViewDistance") == "own" and W.ns.Profiles.Locked(city, "RenderScale") == "default" and not W.said("repaired"), "locks: survive a reload")
+saved = W.copy(W.ns.db)
+saved.profiles[city].locks = { graphicsViewDistance = true, noSuchCvar = true, graphicsShadowQuality = "yes", [1] = true }
+saved.profiles[copy].locks = "broken"
+W = new({ db = saved })
+W.login()
+assert(W.same(W.ns.db.profiles[city].locks, { graphicsViewDistance = true }) and W.ns.db.profiles[copy].locks == nil and not W.said("repaired"), "locks: a broken table loads clean")
+W.ns.db.profiles.default.locks = nil
+W.ns.Profiles.Assign("outdoor", nil)
+W.run(0.1)
+assert(W.ns.Report():find("Locked: none", 1, true), "locks: none in the report")
+
 io.write("engine_spec: all passed\n")
