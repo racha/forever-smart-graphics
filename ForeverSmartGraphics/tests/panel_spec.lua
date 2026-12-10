@@ -780,6 +780,7 @@ check(learnedFold and learnedFold.region.count:GetText() == "1 location" and lab
 learnedFold.region:Click()
 local learnedRow = labelled("City")
 check(learnedRow.region.buttons[1]:GetText() == L.SAVE_PROFILE and learnedRow.region.detail:GetText():find("^1 zone "), "learned row: zones, Save as profile, Reset")
+check(learnedRow.tip.lines[2] == "Zones: Orgrimmar", "learned row: its tooltip names the zones")
 learnedRow.region.buttons[2]:Click()
 check(last(ns, "ResetLearning")[2] == "city", "Reset")
 labelled("City").region.buttons[1]:Click()
@@ -2382,7 +2383,7 @@ do
 	main:Focus(row("RenderScale"))
 	local shadow = row("graphicsShadowQuality")
 	local r = shadow.region
-	check(r.lock and r.lock.icon.atlas == "QuestSharing-Padlock" and r.lock:IsShown() and r.lock:GetAlpha() == 0, "unlocked, not hovered or focused: the padlock is there but unseen")
+	check(r.lock and r.lock.icon.atlas == "charactercreate-customize-dropdown-icon-lock" and r.lock:IsShown() and r.lock:GetAlpha() == 0, "unlocked, not hovered or focused: the padlock is there but unseen")
 	check(r.lock.x == UI.N.LOCK_X and UI.N.LOCK_X >= UI.N.RESET_X + 18 and UI.N.LOCK_X + 14 <= UI.N.IMPACT_X, "right of the reset arrow, clear of the impact column")
 	r:Hover()
 	check(r.lock:GetAlpha() == 1, "hovering the row shows it")

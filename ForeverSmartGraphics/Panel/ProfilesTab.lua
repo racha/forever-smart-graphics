@@ -13,7 +13,7 @@ local L = UI.L
 local N = UI.N
 
 local ORIGINAL = "your original"
-local LOCK_ATLAS, LOCK_SIZE, LOCK_DIM = "QuestSharing-Padlock", 14, 0.45
+local LOCK_ATLAS, LOCK_SIZE, LOCK_DIM = "charactercreate-customize-dropdown-icon-lock", 14, 0.45
 local RESET_SIZE, LIST_ROW_H, LIST_ROW_GAP, EDIT_W, BAR_LEFT, BAR_RIGHT, BAR_GAP = 18, 44, 4, 60, 7, -20, 6
 local NOW_COLOR = { 0.4, 0.8, 1 }
 

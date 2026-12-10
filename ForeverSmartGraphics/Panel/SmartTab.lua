@@ -14,7 +14,7 @@ local TARGET_MIN, TARGET_MAX, TARGET_STEP = 20, 240, 5
 local FLOOR_MIN, FLOOR_MAX, FLOOR_STEP = 33, 100, 5
 local SCALE_MAX_MIN = 100
 local LINE_H, LAG_SHOWN, LAG_SHARE, FIGHT_DROP, FINISH_AFTER = 18, 10, 0.05, 0.1, 30
-local LEARNED_X, LAG_X, HISTORY = 192, 222, 3
+local LEARNED_X, LAG_X, HISTORY, ZONES_SHOWN = 192, 222, 3, 10
 
 local window, page
 local Smart
@@ -277,14 +277,26 @@ local function learnedItems()
 		if area.learned and locKey then
 			local item = byKey[locKey]
 			if not item then
-				item = { key = locKey, label = UI.PlaceLabel(locKey), zones = 0, t = 0 }
+				item = { key = locKey, label = UI.PlaceLabel(locKey), zones = 0, t = 0, names = {}, seen = {} }
 				byKey[locKey], items[#items + 1] = item, item
 			end
 			item.zones, item.t = item.zones + 1, math.max(item.t, area.t or 0)
+			local name = area.name
+			if name and not item.seen[name] then item.seen[name], item.names[#item.names + 1] = true, name end
 		end
 	end
 	table.sort(items, function(a, b) return a.label < b.label end)
 	return items
+end
+
+-- The tooltip names the zones behind a row, the first ZONES_SHOWN alphabetically.
+local function zoneList(names)
+	table.sort(names)
+	local shown = {}
+	for i = 1, math.min(#names, ZONES_SHOWN) do shown[i] = names[i] end
+	local text = table.concat(shown, ", ")
+	if #names > ZONES_SHOWN then text = text .. string.format(L.LEARNED_MORE, #names - ZONES_SHOWN) end
+	return string.format(L.LEARNED_ZONES, text)
 end
 
 -- The worst places first, as Smart sorts them: those under the target at least LAG_SHARE of the time, the top
@@ -422,7 +434,7 @@ local function refreshPage(content)
 			-- Only the row's own buttons act on a click.
 			local save = function() saveAsProfile(item) end
 			row.buttons[1].action, row.buttons[2].action = save, function() resetOne(item) end
-			nodes[#nodes + 1] = rowNode(row, { title = item.label, lines = { L.LEARNED_TIP }, actions = { { "PAD1", L.SAVE_PROFILE }, { "PAD3", L.RESET } }, side = "above" }, {
+			nodes[#nodes + 1] = rowNode(row, { title = item.label, lines = { L.LEARNED_TIP, zoneList(item.names) }, actions = { { "PAD1", L.SAVE_PROFILE }, { "PAD3", L.RESET } }, side = "above" }, {
 				prompts = { { "PAD3", L.RESET } },
 				onKey = function(key)
 					if key ~= "PAD3" then return end
