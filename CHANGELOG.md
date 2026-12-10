@@ -4,6 +4,7 @@
 
 - New: lock a setting so Smart mode leaves it alone. Every setting on a profile's page has a padlock: click it, or press the lock button on a gamepad. A locked setting stays at the profile's value while Smart mode is on, in every place, fight and pull. A lock in Default covers every profile. The Smart mode page says how many settings are locked, and `/fsg report` lists them.
 - Under What it learned on the Smart mode page, pointing at a row now names the zones it covers.
+- Fixed: right after a login or `/reload`, Smart mode could lower settings because of the game's short FPS dip while it loads, and show Eased for FPS. It now waits 30 seconds before it measures.
 - Thanks to Stiopka for suggesting locks.
 
 ## 1.1.0 — 2026-12-02

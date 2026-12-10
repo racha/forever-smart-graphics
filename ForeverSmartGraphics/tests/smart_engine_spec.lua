@@ -202,6 +202,25 @@ do
 	ns.Location.Current = current
 end
 
+-- After a login or a reload the game's own FPS dip (textures loading, seen 11-12 s long in game) is not the zone's
+-- lag: it cuts nothing, and the zone keeps what it had.
+do
+	local W, ns = new({ cvars = { useMaxFPS = "0" } })
+	withProfile(ns)
+	W.run(1)
+	ns.Smart.SetTarget(60)
+	ns.Smart.SetEnabled(true)
+	play(W, 60, 90)
+	W, ns = reload(W)
+	local before = W.copy(W.cvars)
+	W.clearWrites()
+	play(W, 20, 30)
+	play(W, 60, 90)
+	local cut = false
+	for cvar in pairs(PROFILE) do if num(W, cvar) < tonumber(before[cvar]) - 1e-6 then cut = true end end
+	check("login: the reload's FPS dip cuts nothing", not cut, W.cvars.RenderScale)
+end
+
 -- wow.lua takes print for the chat log.
 for _, f in ipairs(waiting) do io.write("WAITS ON ", f, "\n") end
 for _, f in ipairs(failures) do io.write("FAIL ", f, "\n") end

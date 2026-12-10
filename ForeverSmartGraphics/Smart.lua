@@ -176,7 +176,9 @@ LEARN.stepWeight, LEARN.backWithin, LEARN.version, LEARN.prior, LEARN.measuredN 
 -- 1.5x that spread is unsure: a cut is not undone and counts for nothing (no zone limit, no CPU flag); a kept raise
 -- confirms no ceiling (so no double render scale step).
 LEARN.noiseTimes = 1.5
-local WARMUP, PRE_HOLD = 5, 5
+-- After a login or a reload the game loads textures and FPS dips for 10 s or more: those seconds are not measured.
+-- ponytail: a fixed 30 s; a slower machine with a longer dip would need it to wait for FPS to level out instead.
+local WARMUP, PRE_HOLD, LOGIN_SETTLE = 5, 5, 30
 local LIMITS = { targetMin = 20, targetMax = 240, floorMin = 0.33, floorMax = 1.0, topMin = 1.0, topMax = 2.0 }
 -- Area fps EMAs move slowly (about 20 s) so one hitch or one good second doesn't redefine a place.
 local AREA = { alpha = 0.05, cap = 300, split = 0.15, subMin = 60, sep = " · ", subKeep = 16 }
@@ -2633,9 +2635,10 @@ ns.On("PLAY_MOVIE", function() calm.cinematic = true end)
 ns.On("CINEMATIC_STOP", function() calm.cinematic = false end)
 ns.On("STOP_MOVIE", function() calm.cinematic = false end)
 
-ns.On("PLAYER_ENTERING_WORLD", function()
+ns.On("PLAYER_ENTERING_WORLD", function(login, reload)
 	loading, calm.cinematic, calm.enteredAt = false, false, now()
 	warm()
+	if login or reload then quietUntil, pauseUntil = now() + LOGIN_SETTLE, now() + LOGIN_SETTLE end
 end)
 
 -- A probe not yet judged is suspended, not reverted: a write at the pull would stutter and Apply would hold it to the
